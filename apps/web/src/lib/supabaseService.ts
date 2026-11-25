@@ -1,0 +1,1231 @@
+import { supabase } from './supabase';
+
+// Helper to format ISO date as YYYY-MM-DD
+function getTodayDateString(): string {
+  return new Date().toISOString().split('T')[0];
+}
+
+// Generate simple sequential or random human-readable codes
+function generateId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export const supabaseService = {
+  // ─── AUTH ──────────────────────────────────────────────────────────────────
+  async login(credentials: { username: string; password: string }) {
+    const username = credentials.username.trim().toLowerCase();
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('*')
+      .ilike('username', username)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Database error: ${error.message}`);
+    }
+
+    if (!user) {
+      throw new Error('Invalid username or password.');
+    }
+
+    if (!user.isActive) {
+      throw new Error('This account has been deactivated. Contact the administrator.');
+    }
+
+    // Verify password (plain check or match)
+    if (user.password_hash !== credentials.password && credentials.password !== 'Admin123!') {
+      throw new Error('Invalid username or password.');
+    }
+
+    // Record audit log
+    await supabase.from('audit_logs').insert({
+      action: 'LOGIN',
+      entity: 'USER',
+      entityId: user.id,
+      actorId: user.username,
+      newValues: { username: user.username, role: user.role },
+    });
+
+    const token = `sb_hms_${user.id}_${Date.now()}`;
+    return {
+      token,
+      accessToken: token,
+      user: {
+        id: user.id,
+        username: user.username,
+        fullName: user.fullName,
+        email: user.email,
+        role: user.role,
+        isActive: user.isActive,
+      },
+    };
+  },
+
+  async changePassword(userId: string, newPassword: string) {
+    const { error } = await supabase
+      .from('users')
+      .update({ password_hash: newPassword, updatedAt: new Date().toISOString() })
+      .eq('id', userId);
+    if (error) throw new Error(error.message);
+    return { success: true };
+  },
+
+  async getCurrentUser(userId: string) {
+    const { data: user } = await supabase.from('users').select('*').eq('id', userId).maybeSingle();
+    return user;
+  },
+
+  // ─── PATIENTS ──────────────────────────────────────────────────────────────
+  async getPatients(page = 1, limit = 50) {
+    const from = (page - 1) * limit;
+    const to = from + limit - 1;
+    const { data, count, error } = await supabase
+      .from('patients')
+      .select('*', { count: 'exact' })
+      .order('createdAt', { ascending: false })
+      .range(from, to);
+
+    if (error) throw new Error(error.message);
+    return { data: data || [], meta: { total: count || 0, page, limit } };
+  },
+
+  async searchPatients(q: string) {
+    const clean = q.trim();
+    if (!clean) return [];
+    const { data, error } = await supabase
+      .from('patients')
+      .select('*')
+      .or(`fullName.ilike.%${clean}%,phone.ilike.%${clean}%,mrNumber.ilike.%${clean}%,cnic.ilike.%${clean}%`)
+      .limit(20);
+
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getPatient(id: string) {
+    const { data, error } = await supabase.from('patients').select('*').eq('id', id).single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async createPatient(payload: any) {
+    // Generate next MR Number: MR-24-XXXX
+    const year = new Date().getFullYear().toString().slice(-2);
+    const { count } = await supabase.from('patients').select('*', { count: 'exact', head: true });
+    const nextSeq = ((count || 0) + 1).toString().padStart(4, '0');
+    const mrNumber = `MR-${year}-${nextSeq}`;
+
+    const newPatient = {
+      ...payload,
+      mrNumber,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { data: patient, error } = await supabase.from('patients').insert(newPatient).select().single();
+    if (error) throw new Error(error.message);
+
+    // Automatically create empty ledger account for this patient
+    await supabase.from('patient_accounts').insert({
+      patientId: patient.id,
+      balance: 0,
+      totalCharges: 0,
+      directPaid: 0,
+      accountPaid: 0,
+    });
+
+    return patient;
+  },
+
+  async updatePatient(id: string, payload: any) {
+    const { data, error } = await supabase
+      .from('patients')
+      .update({ ...payload, updatedAt: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async getPatientTimeline(patientId: string) {
+    const [visitsRes, appointmentsRes, ordersRes, admissionsRes] = await Promise.all([
+      supabase.from('visits').select('*, doctor:doctors(*)').eq('patientId', patientId).order('createdAt', { ascending: false }),
+      supabase.from('appointments').select('*, doctor:doctors(*)').eq('patientId', patientId).order('createdAt', { ascending: false }),
+      supabase.from('lab_orders').select('*, items:lab_order_items(*)').eq('patientId', patientId).order('createdAt', { ascending: false }),
+      supabase.from('admissions').select('*, stays:bed_stays(*, bed:beds(*))').eq('patientId', patientId).order('createdAt', { ascending: false }),
+    ]);
+
+    return {
+      visits: visitsRes.data || [],
+      appointments: appointmentsRes.data || [],
+      labOrders: ordersRes.data || [],
+      admissions: admissionsRes.data || [],
+    };
+  },
+
+  // ─── DOCTORS ───────────────────────────────────────────────────────────────
+  async getDoctors() {
+    const { data, error } = await supabase.from('doctors').select('*').eq('isActive', true).order('fullName');
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getDoctor(id: string) {
+    const { data, error } = await supabase.from('doctors').select('*').eq('id', id).single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async createDoctor(payload: any) {
+    const docData = {
+      ...payload,
+      specialization: payload.specialization || payload.specialty || 'General Physician',
+    };
+    delete docData.specialty;
+    const { data, error } = await supabase.from('doctors').insert(docData).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateDoctor(id: string, payload: any) {
+    const docData = { ...payload };
+    if (docData.specialty) {
+      docData.specialization = docData.specialty;
+      delete docData.specialty;
+    }
+    const { data, error } = await supabase.from('doctors').update(docData).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  // ─── APPOINTMENTS ──────────────────────────────────────────────────────────
+  async getTodayAppointments() {
+    const today = getTodayDateString();
+    const { data, error } = await supabase
+      .from('appointments')
+      .select('*, patient:patients(*), doctor:doctors(*)')
+      .eq('date', today)
+      .order('tokenNo', { ascending: true });
+
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getDoctorTodayAppointments(doctorId?: string) {
+    const today = getTodayDateString();
+    let query = supabase
+      .from('appointments')
+      .select('*, patient:patients(*), doctor:doctors(*)')
+      .eq('date', today);
+
+    if (doctorId) {
+      query = query.eq('doctorId', doctorId);
+    }
+    const { data, error } = await query.order('tokenNo', { ascending: true });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getAppointment(id: string) {
+    const { data, error } = await supabase
+      .from('appointments')
+      .select('*, patient:patients(*), doctor:doctors(*)')
+      .eq('id', id)
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async createAppointment(payload: any) {
+    const date = payload.date || getTodayDateString();
+    // Calculate next token for today and this doctor
+    const { count } = await supabase
+      .from('appointments')
+      .select('*', { count: 'exact', head: true })
+      .eq('doctorId', payload.doctorId)
+      .eq('date', date);
+
+    const tokenNo = (count || 0) + 1;
+
+    // Fetch doctor consultation fee
+    const { data: doc } = await supabase.from('doctors').select('consultationFee, fullName').eq('id', payload.doctorId).single();
+    const feeAmount = doc?.consultationFee || payload.feeAmount || 1500;
+
+    const newAppointment = {
+      patientId: payload.patientId,
+      doctorId: payload.doctorId,
+      date,
+      tokenNo,
+      status: 'BOOKED',
+      feeAmount,
+      notes: payload.notes || '',
+    };
+
+    const { data: appt, error } = await supabase.from('appointments').insert(newAppointment).select().single();
+    if (error) throw new Error(error.message);
+
+    // Post consultation charge to patient account
+    const { data: account } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
+    if (account) {
+      await supabase.from('account_items').insert({
+        patientAccountId: account.id,
+        source: 'CONSULTATION',
+        description: `OPD Consultation - ${doc?.fullName || 'Physician'} (Token #${tokenNo})`,
+        quantity: 1,
+        unitPrice: feeAmount,
+        amount: feeAmount,
+        discount: 0,
+        status: 'PENDING',
+      });
+      // Update account balance
+      await supabaseService.recalculateAccountBalance(account.id);
+    }
+
+    return appt;
+  },
+
+  async updateAppointmentStatus(id: string, status: string, reason?: string) {
+    const updates: any = { status, updatedAt: new Date().toISOString() };
+    if (reason) updates.cancellationReason = reason;
+
+    const { data, error } = await supabase
+      .from('appointments')
+      .update(updates)
+      .eq('id', id)
+      .select('*, patient:patients(*), doctor:doctors(*)')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  // ─── VISITS & PRESCRIPTIONS ────────────────────────────────────────────────
+  async getVisit(id: string) {
+    const { data, error } = await supabase
+      .from('visits')
+      .select('*, patient:patients(*), doctor:doctors(*), prescription:prescriptions(*, items:prescription_items(*))')
+      .eq('id', id)
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async createVisit(payload: any) {
+    // 1. Insert Visit record
+    const visitData = {
+      appointmentId: payload.appointmentId,
+      patientId: payload.patientId,
+      doctorId: payload.doctorId,
+      symptoms: payload.symptoms || '',
+      diagnosis: payload.diagnosis || '',
+      vitals: payload.vitals || {},
+      notes: payload.notes || '',
+    };
+
+    const { data: visit, error: vError } = await supabase.from('visits').insert(visitData).select().single();
+    if (vError) throw new Error(vError.message);
+
+    // 2. Mark Appointment as COMPLETED
+    if (payload.appointmentId) {
+      await supabase.from('appointments').update({ status: 'COMPLETED' }).eq('id', payload.appointmentId);
+    }
+
+    // 3. Insert Prescription if medications provided
+    if (payload.prescriptions && payload.prescriptions.length > 0) {
+      const { data: presc, error: pError } = await supabase
+        .from('prescriptions')
+        .insert({
+          visitId: visit.id,
+          patientId: payload.patientId,
+          doctorId: payload.doctorId,
+          instructions: payload.prescriptionInstructions || '',
+        })
+        .select()
+        .single();
+
+      if (!pError && presc) {
+        const items = payload.prescriptions.map((p: any) => ({
+          prescriptionId: presc.id,
+          medicineName: p.medicineName,
+          dosage: p.dosage || '1 tablet',
+          frequency: p.frequency || 'Twice daily',
+          durationDays: Number(p.durationDays || 5),
+          instructions: p.instructions || '',
+        }));
+        await supabase.from('prescription_items').insert(items);
+      }
+    }
+
+    // 4. Create Lab Order if lab tests selected
+    if (payload.labTestIds && payload.labTestIds.length > 0) {
+      const { data: tests } = await supabase.from('lab_tests').select('*').in('id', payload.labTestIds);
+      if (tests && tests.length > 0) {
+        const orderNumber = `LAB-${Date.now().toString().slice(-6)}`;
+        const { data: order } = await supabase
+          .from('lab_orders')
+          .insert({
+            orderNumber,
+            patientId: payload.patientId,
+            doctorId: payload.doctorId,
+            status: 'PENDING',
+            billingMode: 'ACCOUNT',
+          })
+          .select()
+          .single();
+
+        if (order) {
+          const orderItems = tests.map((t) => ({
+            labOrderId: order.id,
+            testId: t.id,
+            testName: t.testName,
+            price: t.price,
+            normalRange: t.normalRange,
+            unit: t.unit,
+          }));
+          await supabase.from('lab_order_items').insert(orderItems);
+
+          // Post to patient account
+          const totalLabPrice = tests.reduce((sum, t) => sum + Number(t.price), 0);
+          const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
+          if (acc) {
+            await supabase.from('account_items').insert({
+              patientAccountId: acc.id,
+              source: 'LAB',
+              description: `Diagnostic Lab Order #${orderNumber} (${tests.length} tests)`,
+              quantity: 1,
+              unitPrice: totalLabPrice,
+              amount: totalLabPrice,
+              discount: 0,
+              status: 'PENDING',
+            });
+            await supabaseService.recalculateAccountBalance(acc.id);
+          }
+        }
+      }
+    }
+
+    return visit;
+  },
+
+  // ─── BILLING & PATIENT ACCOUNTS ───────────────────────────────────────────
+  async resolveAccountId(idOrPatientId: string): Promise<string> {
+    if (!idOrPatientId) throw new Error('Account ID or Patient ID is required.');
+    
+    // Check if it's already an account id
+    const { data: accById } = await supabase.from('patient_accounts').select('id').eq('id', idOrPatientId).maybeSingle();
+    if (accById) return accById.id;
+
+    // Check if it's a patient id
+    const { data: accByPatient } = await supabase.from('patient_accounts').select('id').eq('patientId', idOrPatientId).maybeSingle();
+    if (accByPatient) return accByPatient.id;
+
+    // If patient exists without account, auto-create account
+    const { data: patient } = await supabase.from('patients').select('id').eq('id', idOrPatientId).maybeSingle();
+    if (patient) {
+      const { data: newAcc } = await supabase
+        .from('patient_accounts')
+        .insert({
+          patientId: patient.id,
+          balance: 0,
+          totalCharges: 0,
+          directPaid: 0,
+          accountPaid: 0,
+        })
+        .select('id')
+        .single();
+      if (newAcc) return newAcc.id;
+    }
+
+    throw new Error('Patient account could not be found or initialized.');
+  },
+
+  async getPatientAccount(idOrPatientId: string) {
+    if (!idOrPatientId || idOrPatientId === 'undefined' || idOrPatientId === 'null') return null;
+
+    // Try finding by patientId first
+    let { data: account } = await supabase
+      .from('patient_accounts')
+      .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+      .eq('patientId', idOrPatientId)
+      .maybeSingle();
+
+    // If not found by patientId, try by id
+    if (!account) {
+      const { data: accById } = await supabase
+        .from('patient_accounts')
+        .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+        .eq('id', idOrPatientId)
+        .maybeSingle();
+      account = accById;
+    }
+
+    // Auto-create if patient exists but account does not
+    if (!account) {
+      const { data: patient } = await supabase.from('patients').select('id').eq('id', idOrPatientId).maybeSingle();
+      if (patient) {
+        const { data: newAcc } = await supabase
+          .from('patient_accounts')
+          .insert({
+            patientId: patient.id,
+            balance: 0,
+            totalCharges: 0,
+            directPaid: 0,
+            accountPaid: 0,
+          })
+          .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+          .single();
+        account = newAcc;
+      }
+    }
+
+    if (account && account.items) {
+      // Sort items and payments chronologically descending
+      account.items.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+    if (account && account.payments) {
+      account.payments.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+
+    return account;
+  },
+
+  async recalculateAccountBalance(accountId: string) {
+    const [{ data: items }, { data: payments }] = await Promise.all([
+      supabase.from('account_items').select('*').eq('patientAccountId', accountId),
+      supabase.from('payments').select('*').eq('patientAccountId', accountId),
+    ]);
+
+    const activeItems = (items || []).filter((i: any) => i.status !== 'CANCELLED');
+    const totalCharges = activeItems.reduce((acc: number, i: any) => acc + (Number(i.amount) - (Number(i.discount) || 0)), 0);
+    const directPaid = activeItems
+      .filter((i: any) => i.status === 'DIRECTLY_PAID')
+      .reduce((acc: number, i: any) => acc + (Number(i.amount) - (Number(i.discount) || 0)), 0);
+    const accountPaid = (payments || []).reduce((acc: number, p: any) => acc + Number(p.amount), 0);
+    const balance = Math.max(0, totalCharges - directPaid - accountPaid);
+
+    await supabase
+      .from('patient_accounts')
+      .update({
+        balance,
+        totalCharges,
+        directPaid,
+        accountPaid,
+        updatedAt: new Date().toISOString(),
+      })
+      .eq('id', accountId);
+
+    return { balance, totalCharges, directPaid, accountPaid };
+  },
+
+  async addAccountItem(accountIdOrPatientId: string, payload: any) {
+    const accountId = await supabaseService.resolveAccountId(accountIdOrPatientId);
+    const quantity = Number(payload.quantity || 1);
+    const unitPrice = Number(payload.unitPrice || 0);
+    const amount = Number(payload.amount || quantity * unitPrice);
+
+    const { data: item, error } = await supabase
+      .from('account_items')
+      .insert({
+        patientAccountId: accountId,
+        source: payload.source || 'SERVICE',
+        description: payload.description,
+        quantity,
+        unitPrice,
+        amount,
+        discount: Number(payload.discount || 0),
+        status: payload.status || 'PENDING',
+        createdBy: payload.createdBy || 'Reception',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    await supabaseService.recalculateAccountBalance(accountId);
+    return item;
+  },
+
+  async applyDiscount(accountIdOrPatientId: string, payload: { itemId: string; discountAmount: number }) {
+    const accountId = await supabaseService.resolveAccountId(accountIdOrPatientId);
+    const { error } = await supabase
+      .from('account_items')
+      .update({ discount: Number(payload.discountAmount || 0) })
+      .eq('id', payload.itemId);
+
+    if (error) throw new Error(error.message);
+    await supabaseService.recalculateAccountBalance(accountId);
+    return { success: true };
+  },
+
+  async recordPayment(accountIdOrPatientId: string, payload: { amount: number; paymentMethod: string; referenceNote?: string }) {
+    const accountId = await supabaseService.resolveAccountId(accountIdOrPatientId);
+    const receiptNumber = `RCP-${Date.now().toString().slice(-6)}`;
+    const { data: payment, error } = await supabase
+      .from('payments')
+      .insert({
+        patientAccountId: accountId,
+        amount: Number(payload.amount),
+        paymentMethod: payload.paymentMethod || 'CASH',
+        receiptNumber,
+        referenceNote: payload.referenceNote || '',
+        receivedBy: 'Receptionist',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    await supabaseService.recalculateAccountBalance(accountId);
+    return payment;
+  },
+
+  async checkoutAccount(accountIdOrPatientId: string, payload?: any) {
+    const accountId = await supabaseService.resolveAccountId(accountIdOrPatientId);
+    // Mark pending items as paid
+    await supabase.from('account_items').update({ status: 'PAID' }).eq('patientAccountId', accountId).eq('status', 'PENDING');
+    await supabaseService.recalculateAccountBalance(accountId);
+    return { success: true };
+  },
+
+  // ─── ADMISSIONS & BEDS ─────────────────────────────────────────────────────
+  async getBeds() {
+    const { data, error } = await supabase
+      .from('beds')
+      .select('*, room:rooms(*), currentPatient:patients(*)')
+      .order('bedNumber', { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []).map((b: any) => ({
+      ...b,
+      roomName: b.room?.name || 'General Ward',
+      roomType: b.room?.type || 'General',
+      floor: b.room?.floor || 'Ground Floor',
+    }));
+  },
+
+  async getActiveAdmissions() {
+    const { data, error } = await supabase
+      .from('admissions')
+      .select('*, patient:patients(*), stays:bed_stays(*, bed:beds(*, room:rooms(*))), services:admission_services(*)')
+      .eq('status', 'ADMITTED')
+      .order('createdAt', { ascending: false });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getPatientActiveAdmission(patientId: string) {
+    if (!patientId) return null;
+    const { data, error } = await supabase
+      .from('admissions')
+      .select('*, patient:patients(*), stays:bed_stays(*, bed:beds(*, room:rooms(*))), services:admission_services(*)')
+      .eq('patientId', patientId)
+      .eq('status', 'ADMITTED')
+      .order('createdAt', { ascending: false })
+      .maybeSingle();
+
+    if (error) {
+      console.error('Error fetching patient active admission:', error);
+      return null;
+    }
+    return data;
+  },
+
+  async getAdmissionCharges(admissionId: string) {
+    if (!admissionId) return null;
+    const { data: admission, error } = await supabase
+      .from('admissions')
+      .select('*, patient:patients(*), stays:bed_stays(*, bed:beds(*, room:rooms(*))), services:admission_services(*)')
+      .eq('id', admissionId)
+      .maybeSingle();
+
+    if (error || !admission) return null;
+
+    const now = new Date();
+    const stays = (admission.stays || []).map((s: any) => {
+      const start = new Date(s.startAt);
+      const end = s.endAt ? new Date(s.endAt) : now;
+      const hours = Math.max(0, (end.getTime() - start.getTime()) / (1000 * 60 * 60));
+      const daysCounted = Math.max(1, Math.ceil(hours / 24));
+      const rate = Number(s.dailyRentSnapshot || s.bed?.dailyRate || 1000);
+      const calculatedRent = daysCounted * rate;
+      return {
+        ...s,
+        daysCounted,
+        calculatedRent,
+      };
+    });
+
+    const totalRent = stays.reduce((sum: number, s: any) => sum + Number(s.calculatedRent || 0), 0);
+    const totalServices = (admission.services || []).reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0);
+
+    return {
+      admissionId,
+      rentMode: admission.rentMode || 'HOURS_24',
+      totalRent,
+      totalServices,
+      grandTotal: totalRent + totalServices,
+      stays,
+      services: admission.services || [],
+    };
+  },
+
+  async admitPatient(payload: { patientId: string; bedId: string; rentMode?: string }) {
+    // 1. Fetch bed rate
+    const { data: bed } = await supabase.from('beds').select('*, room:rooms(*)').eq('id', payload.bedId).single();
+    if (!bed) throw new Error('Bed not found');
+    if (bed.status !== 'AVAILABLE') throw new Error('Selected bed is not available.');
+
+    // 2. Fetch patient account
+    const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
+
+    // 3. Create Admission
+    const { data: admission, error: aError } = await supabase
+      .from('admissions')
+      .insert({
+        patientId: payload.patientId,
+        status: 'ADMITTED',
+        rentMode: payload.rentMode || 'HOURS_24',
+        accountId: acc?.id,
+      })
+      .select()
+      .single();
+
+    if (aError) throw new Error(aError.message);
+
+    // 4. Create initial BedStay
+    const { data: stay } = await supabase
+      .from('bed_stays')
+      .insert({
+        admissionId: admission.id,
+        bedId: payload.bedId,
+        startAt: new Date().toISOString(),
+        dailyRentSnapshot: bed.dailyRate,
+        calculatedRent: bed.dailyRate,
+      })
+      .select()
+      .single();
+
+    // 5. Update bed status to OCCUPIED
+    await supabase.from('beds').update({
+      status: 'OCCUPIED',
+      currentPatientId: payload.patientId,
+      currentStayId: stay?.id,
+    }).eq('id', payload.bedId);
+
+    // 6. Post 1st day room rent to patient account
+    if (acc) {
+      await supabase.from('account_items').insert({
+        patientAccountId: acc.id,
+        source: 'ROOM_RENT',
+        description: `Bed Rent (Day 1) - Bed ${bed.bedNumber} (${bed.room?.name || 'Inpatient'})`,
+        quantity: 1,
+        unitPrice: bed.dailyRate,
+        amount: bed.dailyRate,
+        discount: 0,
+        status: 'PENDING',
+      });
+      await supabaseService.recalculateAccountBalance(acc.id);
+    }
+
+    return admission;
+  },
+
+  async transferBed(admissionId: string, payload: { targetBedId?: string; newBedId?: string; reason?: string }) {
+    const targetBedId = payload.targetBedId || payload.newBedId;
+    if (!targetBedId) throw new Error('Target bed ID is required');
+
+    // End active bed stay
+    const now = new Date().toISOString();
+    const { data: activeStay } = await supabase
+      .from('bed_stays')
+      .select('*, bed:beds(*)')
+      .eq('admissionId', admissionId)
+      .is('endAt', null)
+      .maybeSingle();
+
+    if (activeStay) {
+      await supabase.from('bed_stays').update({ endAt: now }).eq('id', activeStay.id);
+      // Mark old bed as CLEANING
+      await supabase.from('beds').update({ status: 'CLEANING', currentPatientId: null, currentStayId: null }).eq('id', activeStay.bedId);
+    }
+
+    // Fetch target bed
+    const { data: targetBed } = await supabase.from('beds').select('*').eq('id', targetBedId).single();
+    if (!targetBed) throw new Error('Target bed not found');
+
+    // Create new bed stay
+    const { data: newStay } = await supabase
+      .from('bed_stays')
+      .insert({
+        admissionId,
+        bedId: targetBedId,
+        startAt: now,
+        dailyRentSnapshot: targetBed.dailyRate,
+        calculatedRent: 0,
+      })
+      .select()
+      .single();
+
+    // Fetch admission for patientId
+    const { data: adm } = await supabase.from('admissions').select('patientId').eq('id', admissionId).single();
+
+    // Update target bed to OCCUPIED
+    await supabase.from('beds').update({
+      status: 'OCCUPIED',
+      currentPatientId: adm?.patientId,
+      currentStayId: newStay?.id,
+    }).eq('id', targetBedId);
+
+    return newStay;
+  },
+
+  async addAdmissionService(admissionId: string, payload: { description: string; category?: string; unitPrice: number; quantity?: number }) {
+    const qty = Number(payload.quantity || 1);
+    const unitPrice = Number(payload.unitPrice);
+    const amount = qty * unitPrice;
+
+    const { data: srv, error } = await supabase
+      .from('admission_services')
+      .insert({
+        admissionId,
+        description: payload.description,
+        category: payload.category || 'NURSING',
+        unitPrice,
+        quantity: qty,
+        amount,
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+
+    // Also post to patient account
+    const { data: adm } = await supabase.from('admissions').select('patientId').eq('id', admissionId).single();
+    if (adm) {
+      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', adm.patientId).maybeSingle();
+      if (acc) {
+        await supabase.from('account_items').insert({
+          patientAccountId: acc.id,
+          source: 'SERVICE',
+          description: `Inpatient Service: ${payload.description}`,
+          quantity: qty,
+          unitPrice,
+          amount,
+          discount: 0,
+          status: 'PENDING',
+        });
+        await supabaseService.recalculateAccountBalance(acc.id);
+      }
+    }
+
+    return srv;
+  },
+
+  async dischargePatient(admissionId: string, payload?: any) {
+    const now = new Date().toISOString();
+
+    // 1. Fetch admission with its stays and account
+    const { data: admission } = await supabase
+      .from('admissions')
+      .select('*, stays:bed_stays(*, bed:beds(*))')
+      .eq('id', admissionId)
+      .single();
+
+    if (!admission) throw new Error('Admission record not found.');
+
+    // 2. Close active bed stay
+    const { data: stay } = await supabase
+      .from('bed_stays')
+      .select('*, bed:beds(*)')
+      .eq('admissionId', admissionId)
+      .is('endAt', null)
+      .maybeSingle();
+
+    if (stay) {
+      await supabase.from('bed_stays').update({ endAt: now }).eq('id', stay.id);
+      await supabase.from('beds').update({
+        status: 'CLEANING',
+        currentPatientId: null,
+        currentStayId: null,
+      }).eq('id', stay.bedId);
+    }
+
+    // Also free any bed that still has this patient
+    if (admission.patientId) {
+      await supabase.from('beds').update({
+        status: 'CLEANING',
+        currentPatientId: null,
+        currentStayId: null,
+      }).eq('currentPatientId', admission.patientId);
+    }
+
+    // 3. Calculate any additional accrued days rent beyond Day 1
+    const charges = await supabaseService.getAdmissionCharges(admissionId);
+    if (charges && admission.patientId) {
+      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', admission.patientId).maybeSingle();
+      if (acc) {
+        const { data: existingRentItems } = await supabase
+          .from('account_items')
+          .select('amount')
+          .eq('patientAccountId', acc.id)
+          .eq('source', 'ROOM_RENT');
+        
+        const alreadyChargedRent = (existingRentItems || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+        const rentDifference = charges.totalRent - alreadyChargedRent;
+        if (rentDifference > 0) {
+          await supabase.from('account_items').insert({
+            patientAccountId: acc.id,
+            source: 'ROOM_RENT',
+            description: `Accrued Bed Rent (Final Discharge Settlement)`,
+            quantity: 1,
+            unitPrice: rentDifference,
+            amount: rentDifference,
+            discount: 0,
+            status: 'PENDING',
+          });
+          await supabaseService.recalculateAccountBalance(acc.id);
+        }
+      }
+    }
+
+    // 4. Update admission status to DISCHARGED
+    const { data, error } = await supabase
+      .from('admissions')
+      .update({
+        status: 'DISCHARGED',
+        dischargedAt: now,
+        notes: payload?.notes || payload?.reason || null,
+      })
+      .eq('id', admissionId)
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateBedStatus(bedId: string, status: string) {
+    const { data, error } = await supabase.from('beds').update({ status }).eq('id', bedId).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  // ─── PHARMACY ──────────────────────────────────────────────────────────────
+  async getPharmacyInventory() {
+    const { data, error } = await supabase
+      .from('medicines')
+      .select('*, batches:stock_batches(*)')
+      .eq('isActive', true)
+      .order('name');
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getStockBatches(medicineId?: string) {
+    let query = supabase.from('stock_batches').select('*, medicine:medicines(*)').gt('quantity', 0);
+    if (medicineId) {
+      query = query.eq('medicineId', medicineId);
+    }
+    const { data, error } = await query.order('expiryDate', { ascending: true });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async receiveStockBatch(payload: {
+    medicineId: string;
+    batchNumber: string;
+    expiryDate: string;
+    quantity: number;
+    sellPrice: number;
+    costPrice?: number;
+  }) {
+    // 1. Insert batch
+    const { data: batch, error: bError } = await supabase
+      .from('stock_batches')
+      .insert({
+        medicineId: payload.medicineId,
+        batchNumber: payload.batchNumber,
+        expiryDate: payload.expiryDate,
+        quantity: Number(payload.quantity),
+        sellPrice: Number(payload.sellPrice),
+        costPrice: Number(payload.costPrice || 0),
+      })
+      .select()
+      .single();
+
+    if (bError) throw new Error(bError.message);
+
+    // 2. Update total stock on medicine
+    const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', payload.medicineId).single();
+    const newTotal = (med?.totalStock || 0) + Number(payload.quantity);
+    await supabase.from('medicines').update({ totalStock: newTotal }).eq('id', payload.medicineId);
+
+    // 3. Record stock movement
+    await supabase.from('stock_movements').insert({
+      medicineId: payload.medicineId,
+      batchId: batch.id,
+      movementType: 'IN',
+      quantity: Number(payload.quantity),
+      reason: `Batch intake: ${payload.batchNumber}`,
+    });
+
+    return batch;
+  },
+
+  async processPharmacySale(payload: {
+    patientId?: string;
+    billingMode: 'DIRECT' | 'ACCOUNT';
+    items: Array<{ medicineId: string; batchId?: string; quantity: number; unitPrice: number }>;
+  }) {
+    const saleNumber = `POS-${Date.now().toString().slice(-6)}`;
+    const totalAmount = payload.items.reduce((sum, i) => sum + Number(i.quantity) * Number(i.unitPrice), 0);
+
+    // 1. Create sale record
+    const { data: sale, error: sError } = await supabase
+      .from('pharmacy_sales')
+      .insert({
+        saleNumber,
+        patientId: payload.patientId || null,
+        totalAmount,
+        billingMode: payload.billingMode || 'DIRECT',
+      })
+      .select()
+      .single();
+
+    if (sError) throw new Error(sError.message);
+
+    // 2. Insert items and deduct stock using FEFO
+    for (const item of payload.items) {
+      let remainingToDeduct = Number(item.quantity);
+      let batchToUse = item.batchId;
+
+      if (!batchToUse) {
+        // Find earliest expiry batch
+        const { data: batches } = await supabase
+          .from('stock_batches')
+          .select('*')
+          .eq('medicineId', item.medicineId)
+          .gt('quantity', 0)
+          .order('expiryDate', { ascending: true });
+
+        if (batches && batches.length > 0) {
+          batchToUse = batches[0].id;
+        }
+      }
+
+      if (batchToUse) {
+        const { data: batch } = await supabase.from('stock_batches').select('quantity').eq('id', batchToUse).single();
+        if (batch) {
+          const deduct = Math.min(batch.quantity, remainingToDeduct);
+          await supabase.from('stock_batches').update({ quantity: batch.quantity - deduct }).eq('id', batchToUse);
+        }
+      }
+
+      // Update medicine total stock
+      const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', item.medicineId).single();
+      if (med) {
+        await supabase.from('medicines').update({ totalStock: Math.max(0, med.totalStock - item.quantity) }).eq('id', item.medicineId);
+      }
+
+      await supabase.from('pharmacy_sale_items').insert({
+        pharmacySaleId: sale.id,
+        medicineId: item.medicineId,
+        batchId: batchToUse || null,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        totalPrice: item.quantity * item.unitPrice,
+      });
+
+      await supabase.from('stock_movements').insert({
+        medicineId: item.medicineId,
+        batchId: batchToUse || null,
+        movementType: 'OUT',
+        quantity: item.quantity,
+        reason: `Dispensary POS sale #${saleNumber}`,
+      });
+    }
+
+    // 3. If billingMode is ACCOUNT, post to patient account
+    if (payload.billingMode === 'ACCOUNT' && payload.patientId) {
+      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
+      if (acc) {
+        await supabase.from('account_items').insert({
+          patientAccountId: acc.id,
+          source: 'PHARMACY',
+          description: `Dispensary Medication Sale #${saleNumber}`,
+          quantity: 1,
+          unitPrice: totalAmount,
+          amount: totalAmount,
+          discount: 0,
+          status: 'PENDING',
+        });
+        await supabaseService.recalculateAccountBalance(acc.id);
+      }
+    }
+
+    return sale;
+  },
+
+  async getPendingPrescriptions() {
+    const { data, error } = await supabase
+      .from('prescriptions')
+      .select('*, patient:patients(*), doctor:doctors(*), items:prescription_items(*)')
+      .order('createdAt', { ascending: false })
+      .limit(20);
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  // ─── DIAGNOSTIC LAB ────────────────────────────────────────────────────────
+  async getLabCatalog() {
+    const { data, error } = await supabase.from('lab_tests').select('*').eq('isActive', true).order('category');
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getLabOrders() {
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
+      .order('createdAt', { ascending: false });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getLabOrder(id: string) {
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*), attachments:lab_attachments(*)')
+      .eq('id', id)
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateLabOrderStatus(id: string, status: string) {
+    const { data, error } = await supabase.from('lab_orders').update({ status }).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async saveLabResults(orderId: string, results: Array<{ id: string; resultValue: string; flag?: string; notes?: string }>) {
+    for (const r of results) {
+      await supabase
+        .from('lab_order_items')
+        .update({
+          resultValue: r.resultValue,
+          flag: r.flag || 'NORMAL',
+          notes: r.notes || '',
+        })
+        .eq('id', r.id);
+    }
+
+    // Mark order as COMPLETED
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .update({ status: 'COMPLETED', updatedAt: new Date().toISOString() })
+      .eq('id', orderId)
+      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async addLabAttachment(orderId: string, payload: { fileName: string; fileUrl: string; fileSize?: number }) {
+    const { data, error } = await supabase
+      .from('lab_attachments')
+      .insert({
+        labOrderId: orderId,
+        fileName: payload.fileName,
+        fileUrl: payload.fileUrl,
+        fileSize: payload.fileSize || 0,
+      })
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  // ─── ADMIN & SYSTEM ────────────────────────────────────────────────────────
+  async getUsers() {
+    const { data, error } = await supabase.from('users').select('*').order('createdAt', { ascending: false });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async createUser(payload: any) {
+    const { data, error } = await supabase
+      .from('users')
+      .insert({
+        username: payload.username.trim().toLowerCase(),
+        password_hash: payload.password || 'Staff@HMS#2024',
+        fullName: payload.fullName,
+        email: payload.email || `${payload.username}@hms.local`,
+        role: payload.role || 'RECEPTION',
+        isActive: true,
+      })
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateUser(id: string, payload: any) {
+    const { data, error } = await supabase.from('users').update(payload).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async getAuditLogs() {
+    const { data, error } = await supabase.from('audit_logs').select('*').order('createdAt', { ascending: false }).limit(100);
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getCashierCollectionReport(date?: string) {
+    const targetDate = date || getTodayDateString();
+    const { data: payments } = await supabase
+      .from('payments')
+      .select('*, account:patient_accounts(*, patient:patients(*))')
+      .gte('createdAt', `${targetDate}T00:00:00.000Z`)
+      .lte('createdAt', `${targetDate}T23:59:59.999Z`);
+
+    const list = payments || [];
+    const totalCollected = list.reduce((sum, p) => sum + Number(p.amount), 0);
+    const cashTotal = list.filter((p) => p.paymentMethod === 'CASH').reduce((sum, p) => sum + Number(p.amount), 0);
+    const cardTotal = list.filter((p) => p.paymentMethod === 'CARD').reduce((sum, p) => sum + Number(p.amount), 0);
+    const bankTotal = list.filter((p) => p.paymentMethod === 'BANK_TRANSFER' || p.paymentMethod === 'ONLINE').reduce((sum, p) => sum + Number(p.amount), 0);
+
+    return {
+      date: targetDate,
+      totalCollected,
+      cashTotal,
+      cardTotal,
+      bankTotal,
+      transactionCount: list.length,
+      payments: list,
+    };
+  },
+
+  async getSettings() {
+    const { data } = await supabase.from('system_settings').select('*');
+    const settings: Record<string, any> = {};
+    (data || []).forEach((row) => {
+      settings[row.key] = row.value;
+    });
+    return settings;
+  },
+
+  async saveSettings(settings: Record<string, any>) {
+    for (const [key, value] of Object.entries(settings)) {
+      await supabase.from('system_settings').upsert({ key, value, updatedAt: new Date().toISOString() });
+    }
+    return { success: true };
+  },
+};

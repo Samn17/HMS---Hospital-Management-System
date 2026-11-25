@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HMS Walkthrough: flow and requirements</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=Public+Sans:wght@400;500;600&display=swap">
+<style>
+:root{--bg:#F1F5F4;--ink:#0D2B2C;--mute:#4E6A6B;--line:#C5D4D2;--teal:#0B7A75;--amber:#9A5F0A;--tint:rgba(11,122,117,.10);--hd:'Bricolage Grotesque','Segoe UI',system-ui,sans-serif;--bd:'Public Sans','Segoe UI',system-ui,sans-serif;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0B1C1D;--ink:#E6F1EF;--mute:#8FAAA8;--line:#24403F;--teal:#3FC1B8;--amber:#E8B04A;--tint:rgba(63,193,184,.12)}}
+:root[data-theme="dark"]{--bg:#0B1C1D;--ink:#E6F1EF;--mute:#8FAAA8;--line:#24403F;--teal:#3FC1B8;--amber:#E8B04A;--tint:rgba(63,193,184,.12)}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:400 17px/1.55 var(--bd);min-height:100vh}
+.wrap{max-width:1080px;margin:0 auto;padding:24px 20px 28px}
+.stage{min-height:min(68vh,600px);border-bottom:1px solid var(--line);padding-bottom:28px}
+.scene{display:none}
+.scene.on{display:block;animation:in .5s ease both}
+@keyframes in{from{opacity:0}to{opacity:1}}
+h1,h2{font-family:var(--hd);font-weight:700;letter-spacing:-.02em;line-height:1.05;margin:0}
+h1{font-size:clamp(40px,8vw,92px)}
+h1 span{display:block}
+h1 span:nth-child(2){color:var(--teal)}
+h2{font-size:clamp(30px,4.6vw,52px);margin-bottom:8px}
+.sub{color:var(--mute);max-width:56ch;margin:20px 0 0;font-size:19px}
+.lead{color:var(--mute);margin:0 0 28px;max-width:60ch}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 40px}
+.col{border-top:2px solid var(--ink);padding-top:14px}
+.col.hot{border-top-color:var(--teal)}
+.col h3{font:600 20px var(--hd);margin:0 0 10px}
+ul{margin:0;padding:0;list-style:none}
+li{padding:9px 0;border-bottom:1px solid var(--line)}
+li:last-child{border-bottom:0}
+.rows>div{display:grid;grid-template-columns:150px 1fr;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.rows b{font:600 20px var(--hd)}
+.rows span{color:var(--mute)}
+@media(max-width:560px){.rows>div{grid-template-columns:1fr;gap:2px}}
+.flow{display:grid;grid-template-columns:1.15fr 1fr;gap:40px;margin-top:20px}
+@media(max-width:760px){.flow{grid-template-columns:1fr}}
+.steps li{display:grid;grid-template-columns:26px 1fr auto;gap:12px;align-items:baseline;opacity:.28;transition:opacity .4s}
+.steps li.show{opacity:1}
+.steps .d{width:12px;height:12px;border-radius:50%;border:2px solid var(--line);align-self:center;transition:all .4s}
+.steps li.show .d{background:var(--teal);border-color:var(--teal)}
+.steps .lane{color:var(--mute);font-size:14px}
+.ledger{border:1px solid var(--line);border-radius:8px;padding:18px 20px;align-self:start}
+.ledger h3{font:600 18px var(--hd);margin:0 0 4px}
+.ledger small{color:var(--mute);display:block;margin-bottom:12px}
+.ledger li{display:flex;justify-content:space-between;opacity:0;transform:translateY(6px);transition:all .4s}
+.ledger li.show{opacity:1;transform:none}
+.tot{display:flex;justify-content:space-between;border-top:2px solid var(--ink);margin-top:10px;padding-top:12px;font:700 26px var(--hd)}
+.tot em{font-style:normal;color:var(--amber)}
+.beds{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:6px 0 10px}
+.beds i{aspect-ratio:1.5;border:1.5px solid var(--line);border-radius:6px;display:block}
+.beds i.o{background:var(--tint);border-color:var(--teal)}
+.beds i.r{border-style:dashed;border-color:var(--amber)}
+.key{color:var(--mute);font-size:14px}
+table{border-collapse:collapse;width:100%;margin:6px 0 18px}
+th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+th{font:600 15px var(--bd);color:var(--mute)}
+.f{font:500 22px var(--hd)}
+.f b{color:var(--amber)}
+.ph{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 28px}
+.ph div{border-top:6px solid var(--line);padding-top:12px}
+.ph div:first-child{border-top-color:var(--teal)}
+.ph h3{font:600 20px var(--hd);margin:0 0 6px}
+.ph p{margin:0;color:var(--mute);font-size:16px}
+.bar{display:flex;align-items:center;gap:14px;margin-top:18px;flex-wrap:wrap}
+button{font:500 15px var(--bd);color:var(--ink);background:none;border:1.5px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button:hover{border-color:var(--teal)}
+button:focus-visible,.seg:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.segs{display:flex;gap:5px;flex:1;min-width:200px}
+.seg{flex:1;height:22px;padding:0;border:0;background:none;cursor:pointer;position:relative}
+.seg::before{content:"";position:absolute;left:0;right:0;top:9px;height:4px;border-radius:2px;background:var(--line)}
+.seg i{position:absolute;left:0;top:9px;height:4px;border-radius:2px;background:var(--teal);width:0}
+.seg.done i{width:100%}
+.cap{color:var(--mute);font-size:14px;min-width:150px;text-align:right}
+@media(prefers-reduced-motion:reduce){.scene.on{animation:none}*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="stage" id="stage">
+
+<section class="scene" data-t="Intro" data-d="7000">
+<h1><span>One patient record.</span><span>Four portals.</span><span>One bill.</span></h1>
+<p class="sub">Hospital Management System: how a patient moves from the reception desk to checkout, and what each team needs from the software.</p>
+</section>
+
+<section class="scene" data-t="Why" data-d="8000">
+<h2>Register once, charge once</h2>
+<p class="lead">The system replaces re-typing and hand totals with one shared record.</p>
+<div class="cols">
+<div class="col"><h3>Without it</h3><ul><li>Patient details typed again at the lab and pharmacy</li><li>Charges missed between departments</li><li>Bills added up by hand at discharge</li></ul></div>
+<div class="col hot"><h3>With HMS</h3><ul><li>Search any patient by MR number, CNIC or phone</li><li>Lab, pharmacy and room rent post to one account</li><li>Checkout shows the full bill and prints it</li></ul></div>
+</div>
+</section>
+
+<section class="scene" data-t="Roles" data-d="9000">
+<h2>Five roles, four portals</h2>
+<div class="rows">
+<div><b>Reception</b><span>Registers patients, books appointments, collects the doctor fee, admits, adds extras, checks out.</span></div>
+<div><b>Doctor</b><span>Sees only their own patients, records diagnosis, writes medicine, orders lab tests.</span></div>
+<div><b>Lab</b><span>Fetches the patient record, enters results, bills directly or adds to the account.</span></div>
+<div><b>Pharmacy</b><span>Point of sale with stock and expiry, direct payment or add to the account.</span></div>
+<div><b>Admin</b><span>Manages users, doctor fees, test and service prices, rooms and beds.</span></div>
+</div>
+</section>
+
+<section class="scene" data-t="Patient flow" data-d="14000" id="flowScene">
+<h2>A patient’s day, step by step</h2>
+<div class="flow">
+<ul class="steps" id="steps">
+<li><i class="d"></i><span>Register new patient, MR number created</span><span class="lane">Reception</span></li>
+<li><i class="d"></i><span>Book appointment, collect doctor fee</span><span class="lane">Reception</span></li>
+<li><i class="d"></i><span>Consultation, prescription, tests ordered</span><span class="lane">Doctor</span></li>
+<li><i class="d"></i><span>Tests run, results uploaded</span><span class="lane">Lab</span></li>
+<li><i class="d"></i><span>Medicine sold at the POS</span><span class="lane">Pharmacy</span></li>
+<li><i class="d"></i><span>Admitted to a bed, rent runs daily</span><span class="lane">Reception</span></li>
+<li><i class="d"></i><span>Checkout, thermal bill printed</span><span class="lane">Reception</span></li>
+</ul>
+<div class="ledger"><h3>Patient account</h3><small>Sample figures, Rs</small>
+<ul id="led">
+<li><span>Doctor fee</span><span>1,500</span></li>
+<li><span>Lab tests</span><span>2,300</span></li>
+<li><span>Medicines</span><span>1,150</span></li>
+<li><span>Room rent, 2 days</span><span>6,000</span></li>
+</ul>
+<div class="tot"><span>Balance</span><em id="tot">0</em></div></div>
+</div>
+</section>
+
+<section class="scene" data-t="Reception" data-d="8000">
+<h2>Reception and the patient registry</h2>
+<p class="lead">Everything starts here, and everyone else reads from it.</p>
+<div class="cols">
+<div class="col hot"><h3>Registry</h3><ul><li>MR number generated automatically</li><li>Duplicate warning on CNIC or phone</li><li>Search by MR no., CNIC, name or phone in every portal</li><li>Full history on one profile</li></ul></div>
+<div class="col"><h3>Desk work</h3><ul><li>Book appointments with a token number</li><li>Doctor fee collected at Reception only</li><li>Extra medicine or treatment added any time</li><li>Thermal receipt for every payment</li></ul></div>
+</div>
+</section>
+
+<section class="scene" data-t="Doctor, Lab, Pharmacy" data-d="10000">
+<h2>Doctor, Lab and Pharmacy</h2>
+<div class="cols" style="margin-top:18px">
+<div class="col"><h3>Doctor</h3><ul><li>Today’s list shows only their patients</li><li>History and allergies in view</li><li>Prescribe and order tests</li><li>Prescription printed on A4</li></ul></div>
+<div class="col"><h3>Lab</h3><ul><li>Pending orders from doctors</li><li>Patient data fetched, no retyping</li><li>Abnormal results flagged</li><li>Pay direct or add to account</li><li>Report printed on A4</li></ul></div>
+<div class="col"><h3>Pharmacy</h3><ul><li>Prescription pulled in with one click</li><li>Batch, expiry and low-stock alerts</li><li>Stock drops on every sale</li><li>Pay direct or add to account</li><li>Thermal receipt</li></ul></div>
+</div>
+</section>
+
+<section class="scene" data-t="Admission" data-d="9000">
+<h2>Admission and automatic rent</h2>
+<p class="lead">Rooms and beds are set once by Admin. Reception only sees what is free.</p>
+<div class="flow" style="margin-top:0">
+<div><div class="beds"><i></i><i class="o"></i><i></i><i class="o"></i><i class="o"></i><i class="r"></i><i class="o"></i><i></i><i></i><i class="o"></i><i></i><i class="r"></i></div><div class="key">Open outline: available. Filled: occupied. Dashed: reserved.</div></div>
+<ul><li>Only available beds can be assigned</li><li>Rent = daily rate × days in each bed</li><li>Moving rooms splits the rent by time spent</li><li>Discharge frees the bed and stops rent</li></ul>
+</div>
+</section>
+
+<section class="scene" data-t="Billing and print" data-d="9000">
+<h2>One account, six printouts</h2>
+<p class="f">Balance = all charges <b>−</b> payments <b>+</b> refunds</p>
+<table><tr><th>Document</th><th>Printed by</th><th>Format</th></tr>
+<tr><td>Appointment slip</td><td>Reception</td><td>Thermal</td></tr>
+<tr><td>Payment receipt and final bill</td><td>Reception</td><td>Thermal</td></tr>
+<tr><td>Pharmacy receipt</td><td>Pharmacy</td><td>Thermal</td></tr>
+<tr><td>Prescription</td><td>Doctor</td><td>A4</td></tr>
+<tr><td>Lab report</td><td>Lab</td><td>A4</td></tr></table>
+</section>
+
+<section class="scene" data-t="Technology" data-d="8000">
+<h2>Built in TypeScript on PostgreSQL</h2>
+<div class="rows" style="margin-top:14px">
+<div><b>Backend</b><span>NestJS API with a module for each portal</span></div>
+<div><b>Frontend</b><span>React or Next.js with role-based dashboards</span></div>
+<div><b>Database</b><span>PostgreSQL via Prisma, 33 tables in 7 groups</span></div>
+<div><b>Safety</b><span>Role permissions, audit log on every change, daily backups</span></div>
+</div>
+</section>
+
+<section class="scene" data-t="Release plan" data-d="9000">
+<h2>Four releases</h2>
+<p class="lead">Open question: should rent count per 24 hours or per calendar day?</p>
+<div class="ph">
+<div><h3>Phase 1</h3><p>Registry, reception, doctor portal, fees, thermal printing</p></div>
+<div><h3>Phase 2</h3><p>Lab portal, pharmacy POS, account integration</p></div>
+<div><h3>Phase 3</h3><p>Admission, rooms, automatic rent, final checkout bill</p></div>
+<div><h3>Phase 4</h3><p>SMS reminders, Urdu printing, card payments</p></div>
+</div>
+</section>
+
+</div>
+<div class="bar">
+<button id="play" aria-label="Play or pause">Pause</button>
+<button id="prev" aria-label="Previous scene">Back</button>
+<button id="next" aria-label="Next scene">Next</button>
+<div class="segs" id="segs"></div>
+<div class="cap" id="cap"></div>
+</div>
+</div>
+<script>
+(function(){
+var sc=[].slice.call(document.querySelectorAll('.scene')),segs=document.getElementById('segs'),cap=document.getElementById('cap'),pb=document.getElementById('play');
+var steps=[].slice.call(document.querySelectorAll('#steps li')),led=[].slice.call(document.querySelectorAll('#led li')),tot=document.getElementById('tot');
+var sums=[0,1500,1500,3800,4950,10950,10950],cur=0,el=0,playing=!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+sc.forEach(function(s,i){var b=document.createElement('button');b.className='seg';b.setAttribute('aria-label','Scene '+(i+1)+': '+s.dataset.t);b.innerHTML='<i></i>';b.onclick=function(){go(i)};segs.appendChild(b)});
+function fmt(n){return n.toLocaleString('en-US')}
+function flow(){
+var n=(playing||el>0)?Math.min(7,Math.floor(el/1700)+1):7;
+if(cur!==3)return;
+steps.forEach(function(s,i){s.classList.toggle('show',i<n)});
+led.forEach(function(l,i){l.classList.toggle('show',i<Math.max(0,n-1)&&i<4&&(n>[1,3,4,5][i]))});
+tot.textContent=fmt(sums[n-1]);
+}
+function draw(){
+sc.forEach(function(s,i){s.classList.toggle('on',i===cur)});
+var bs=segs.children;
+for(var i=0;i<bs.length;i++){bs[i].classList.toggle('done',i<cur);bs[i].firstChild.style.width=i===cur?Math.min(100,el/Number(sc[cur].dataset.d)*100)+'%':''}
+cap.textContent=(cur+1)+' / '+sc.length+'  '+sc[cur].dataset.t;
+pb.textContent=playing?'Pause':'Play';
+flow();
+}
+function go(i){cur=(i+sc.length)%sc.length;el=0;if(cur===3&&!playing)el=0;draw()}
+setInterval(function(){if(!playing)return;el+=100;if(el>=Number(sc[cur].dataset.d)){if(cur===sc.length-1){playing=false;el=0;draw();return}go(cur+1);return}draw()},100);
+pb.onclick=function(){playing=!playing;draw()};
+document.getElementById('prev').onclick=function(){go(cur-1)};
+document.getElementById('next').onclick=function(){go(cur+1)};
+document.addEventListener('keydown',function(e){if(e.key==='ArrowRight')go(cur+1);else if(e.key==='ArrowLeft')go(cur-1);else if(e.key===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();pb.click()}});
+draw();
+})();
+</script>
+</body>
+</html>
