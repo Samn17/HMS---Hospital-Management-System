@@ -285,10 +285,9 @@ If you prefer using **Supabase** instead of a local Docker database:
 1. Create a free project at [supabase.com](https://supabase.com).
 2. Go to your Supabase project dashboard > **SQL Editor**.
 3. Open `SUPABASE_SETUP.sql` from this repository and run it in the SQL Editor.
-   - This creates all core tables, relationships, indexes, RLS policies, and seed data.
-4. *(Optional)* Run `MIGRATION_WARDS_ROOMS_BEDS.sql` in the SQL Editor to create the native `public.wards` table and extended `rooms`/`beds` columns (otherwise the app automatically persists ward and room/bed metadata via `system_settings`).
-5. Copy your project URL and publishable/anon key from **Project Settings > API**.
-6. Update `apps/web/.env.local`:
+   - This single consolidated script creates all tables (including `wards`, `rooms`, and `beds`), relationships, indexes, RLS policies, and seed data.
+4. Copy your project URL and publishable/anon key from **Project Settings > API**.
+5. Update `apps/web/.env.local`:
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://<your-project-id>.supabase.co
    NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-anon-publishable-key>

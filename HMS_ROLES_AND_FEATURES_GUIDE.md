@@ -95,7 +95,7 @@ The Administrator role provides top-level governance, financial oversight, user 
    - High-level KPIs: Total Patient Registrations, Today's Active Consultations, Inpatient Wards, Rooms & Occupied Beds, Low-Stock Medication Warnings, and Today's Gross Collections.
    - Quick navigational shortcuts to ward/room/bed management, user administration, audit trail, and revenue registers.
 2. **Ward, Room & Bed Management (`/admin/wards`, `/admin/rooms`, `/admin/beds`)**:
-   - **Ward Management (`/admin/wards`)**: Create, edit, search, activate/deactivate, and safely delete wards (blocked if dependent rooms exist), with live room/bed occupancy counts. Supports dual-layer persistence (`public.wards` when migrated via `MIGRATION_WARDS_ROOMS_BEDS.sql`, with automatic `system_settings` JSONB fallback).
+   - **Ward Management (`/admin/wards`)**: Create, edit, search, activate/deactivate, and safely delete wards (blocked if dependent rooms exist), with live room/bed occupancy counts. Supports dual-layer persistence (`public.wards` from `SUPABASE_SETUP.sql`, with automatic `system_settings` JSONB fallback).
    - **Room Management (`/admin/rooms`)**: Create, edit, filter by ward, activate/deactivate, and safely delete rooms (blocked if dependent beds exist).
    - **Bed Management (`/admin/beds`)**: Create, edit, assign bed numbers, configure daily bed rent (`PKR`), filter by ward/room/occupancy status (`AVAILABLE`, `OCCUPIED`, `CLEANING`), and protect occupied beds from deletion.
 3. **Staff & User Management (`/admin/users`)**:

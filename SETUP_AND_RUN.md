@@ -47,18 +47,13 @@ pnpm install
 
 ## 5. Database Initialization (Supabase Cloud)
 
-The complete PostgreSQL database schema, tables, foreign keys, RLS policies, and demo data are packaged in **`SUPABASE_SETUP.sql`**.
+The complete PostgreSQL database schema, tables (including `wards`, `rooms`, and `beds`), foreign keys, indexes, RLS policies, and demo seed data are all consolidated into a single file: **`SUPABASE_SETUP.sql`**.
 
-If you need to initialize or reset the database:
+If you need to initialize or update the database:
 1. Open your [Supabase SQL Editor](https://supabase.com/dashboard/project/ngutxamtoffwrireyeqb).
 2. Copy the entire contents of `SUPABASE_SETUP.sql`.
 3. Paste into the SQL query window and click **Run**.
-4. The database is immediately initialized with all core tables, RLS security policies, and seed data.
-
-### Optional: Native Wards, Rooms & Beds Migration
-Ward, Room, and Bed management works out of the box using a dual-layer persistence strategy (native tables when present, automatic `system_settings` JSONB fallback otherwise). To also enable the native `public.wards` table and extended `rooms`/`beds` columns in PostgreSQL:
-1. Open your Supabase **SQL Editor**.
-2. Paste and run **`MIGRATION_WARDS_ROOMS_BEDS.sql`**.
+4. The database is immediately initialized with all tables, Ward/Room/Bed columns, RLS security policies, and seed data.
 
 ---
 
