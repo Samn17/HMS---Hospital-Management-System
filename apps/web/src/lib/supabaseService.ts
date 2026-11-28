@@ -649,19 +649,334 @@ export const supabaseService = {
     return { success: true };
   },
 
-  // ─── ADMISSIONS & BEDS ─────────────────────────────────────────────────────
-  async getBeds() {
-    const { data, error } = await supabase
-      .from('beds')
-      .select('*, room:rooms(*), currentPatient:patients(*)')
-      .order('bedNumber', { ascending: true });
+  // ─── AUDIT LOGGING HELPER ──────────────────────────────────────────────────
+  async logAudit(action: string, entity: string, entityId: string, newValues?: any, oldValues?: any) {
+    try {
+      await supabase.from('audit_logs').insert({
+        action,
+        entity,
+        entityId,
+        actorId: 'admin',
+        newValues: newValues || null,
+        oldValues: oldValues || null,
+      });
+    } catch (e) {
+      console.warn('Audit log write skipped:', e);
+    }
+  },
+
+  // ─── WARDS MANAGEMENT ───────────────────────────────────────────────────────
+  async getWards() {
+    let wardsData: any[] = [];
+    const { data: wards, error: wError } = await supabase.from('wards').select('*').order('name');
+
+    if (!wError && wards && wards.length > 0) {
+      wardsData = wards;
+    } else {
+      // Resilient fallback if table not yet migrated: derive virtual wards from rooms
+      const { data: rooms } = await supabase.from('rooms').select('*');
+      const uniqueTypes = Array.from(new Set((rooms || []).map((r) => r.type || 'GENERAL')));
+      wardsData = uniqueTypes.map((type, idx) => ({
+        id: `11000000-0000-0000-0000-00000000000${idx + 1}`,
+        name: type.replace(/_/g, ' ') + ' Ward',
+        code: `${type.slice(0, 3).toUpperCase()}-01`,
+        type,
+        description: `Inpatient ward for ${type.replace(/_/g, ' ').toLowerCase()}`,
+        isActive: true,
+      }));
+    }
+
+    const [{ data: allRooms }, { data: allBeds }] = await Promise.all([
+      supabase.from('rooms').select('*'),
+      supabase.from('beds').select('*'),
+    ]);
+
+    const roomsList = allRooms || [];
+    const bedsList = allBeds || [];
+
+    return wardsData.map((w: any) => {
+      const matchingRooms = roomsList.filter((r: any) => r.wardId === w.id || (!r.wardId && r.type === w.type));
+      const roomIds = new Set(matchingRooms.map((r: any) => r.id));
+      const matchingBeds = bedsList.filter((b: any) => roomIds.has(b.roomId));
+
+      return {
+        ...w,
+        totalRooms: matchingRooms.length,
+        totalBeds: matchingBeds.length,
+        availableBeds: matchingBeds.filter((b: any) => b.status === 'AVAILABLE').length,
+        occupiedBeds: matchingBeds.filter((b: any) => b.status === 'OCCUPIED').length,
+        cleaningBeds: matchingBeds.filter((b: any) => b.status === 'CLEANING').length,
+        rooms: matchingRooms,
+      };
+    });
+  },
+
+  async getWard(id: string) {
+    const { data, error } = await supabase.from('wards').select('*, rooms:rooms(*, beds:beds(*))').eq('id', id).maybeSingle();
+    if (error || !data) {
+      const allWards = await supabaseService.getWards();
+      return allWards.find((w: any) => w.id === id) || null;
+    }
+    return data;
+  },
+
+  async createWard(payload: { name: string; code: string; type: string; description?: string; isActive?: boolean }) {
+    const newWard = {
+      name: payload.name.trim(),
+      code: payload.code.trim().toUpperCase(),
+      type: payload.type || 'GENERAL',
+      description: payload.description?.trim() || null,
+      isActive: payload.isActive !== false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase.from('wards').insert(newWard).select().single();
     if (error) throw new Error(error.message);
-    return (data || []).map((b: any) => ({
+    await supabaseService.logAudit('CREATE', 'WARD', data.id, newWard);
+    return data;
+  },
+
+  async updateWard(id: string, payload: any) {
+    const updateData = {
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    };
+    const { data, error } = await supabase.from('wards').update(updateData).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('UPDATE', 'WARD', id, updateData);
+    return data;
+  },
+
+  async deleteWard(id: string) {
+    const { data: rooms } = await supabase.from('rooms').select('id').eq('wardId', id);
+    if (rooms && rooms.length > 0) {
+      throw new Error(`Cannot delete ward: It contains ${rooms.length} room(s). Delete or reassign the rooms first.`);
+    }
+
+    const { data: wardToDelete } = await supabase.from('wards').select('*').eq('id', id).maybeSingle();
+    const { error } = await supabase.from('wards').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('DELETE', 'WARD', id, null, wardToDelete);
+    return { success: true };
+  },
+
+  // ─── ROOMS MANAGEMENT ───────────────────────────────────────────────────────
+  async getRooms(wardId?: string) {
+    let query = supabase.from('rooms').select('*, ward:wards(*), beds:beds(*)').order('name');
+    if (wardId && wardId !== 'ALL') {
+      query = query.eq('wardId', wardId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      const { data: rawRooms } = await supabase.from('rooms').select('*').order('name');
+      const { data: allBeds } = await supabase.from('beds').select('*');
+      return (rawRooms || []).map((r: any) => {
+        const rBeds = (allBeds || []).filter((b: any) => b.roomId === r.id);
+        return {
+          ...r,
+          beds: rBeds,
+          totalBeds: rBeds.length,
+          availableBeds: rBeds.filter((b: any) => b.status === 'AVAILABLE').length,
+          occupiedBeds: rBeds.filter((b: any) => b.status === 'OCCUPIED').length,
+        };
+      });
+    }
+
+    return (data || []).map((r: any) => {
+      const beds = r.beds || [];
+      return {
+        ...r,
+        totalBeds: beds.length,
+        availableBeds: beds.filter((b: any) => b.status === 'AVAILABLE').length,
+        occupiedBeds: beds.filter((b: any) => b.status === 'OCCUPIED').length,
+      };
+    });
+  },
+
+  async getRoom(id: string) {
+    const { data, error } = await supabase.from('rooms').select('*, ward:wards(*), beds:beds(*)').eq('id', id).single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async createRoom(payload: { name: string; code?: string; type: string; wardId?: string; floor?: string; description?: string; isActive?: boolean }) {
+    const newRoom = {
+      name: payload.name.trim(),
+      code: payload.code?.trim() || null,
+      type: payload.type || 'GENERAL',
+      wardId: payload.wardId || null,
+      floor: payload.floor?.trim() || 'Ground Floor',
+      description: payload.description?.trim() || null,
+      isActive: payload.isActive !== false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase.from('rooms').insert(newRoom).select().single();
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('CREATE', 'ROOM', data.id, newRoom);
+    return data;
+  },
+
+  async updateRoom(id: string, payload: any) {
+    const { data, error } = await supabase.from('rooms').update(payload).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('UPDATE', 'ROOM', id, payload);
+    return data;
+  },
+
+  async deleteRoom(id: string) {
+    const { data: beds } = await supabase.from('beds').select('id, status').eq('roomId', id);
+    if (beds && beds.length > 0) {
+      throw new Error(`Cannot delete room: It contains ${beds.length} bed(s). Please delete or move the beds first.`);
+    }
+
+    const { data: roomToDelete } = await supabase.from('rooms').select('*').eq('id', id).maybeSingle();
+    const { error } = await supabase.from('rooms').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('DELETE', 'ROOM', id, null, roomToDelete);
+    return { success: true };
+  },
+
+  // ─── BEDS MANAGEMENT ────────────────────────────────────────────────────────
+  async getBeds(filter?: { wardId?: string; roomId?: string; status?: string }) {
+    let query = supabase
+      .from('beds')
+      .select('*, room:rooms(*, ward:wards(*)), currentPatient:patients(*)')
+      .order('bedNumber', { ascending: true });
+
+    if (filter?.roomId && filter.roomId !== 'ALL') {
+      query = query.eq('roomId', filter.roomId);
+    }
+    if (filter?.status && filter.status !== 'ALL') {
+      query = query.eq('status', filter.status);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      // Fallback without ward embed
+      const { data: rawBeds, error: rawErr } = await supabase
+        .from('beds')
+        .select('*, room:rooms(*), currentPatient:patients(*)')
+        .order('bedNumber', { ascending: true });
+      if (rawErr) throw new Error(rawErr.message);
+      let list = (rawBeds || []).map((b: any) => ({
+        ...b,
+        roomName: b.room?.name || 'General Ward',
+        roomType: b.room?.type || 'General',
+        floor: b.room?.floor || 'Ground Floor',
+        wardId: b.room?.wardId,
+        wardName: b.room?.name || 'General Ward',
+      }));
+      if (filter?.roomId && filter.roomId !== 'ALL') list = list.filter((b) => b.roomId === filter.roomId);
+      if (filter?.status && filter.status !== 'ALL') list = list.filter((b) => b.status === filter.status);
+      return list;
+    }
+
+    let list = (data || []).map((b: any) => ({
       ...b,
       roomName: b.room?.name || 'General Ward',
       roomType: b.room?.type || 'General',
       floor: b.room?.floor || 'Ground Floor',
+      wardId: b.room?.wardId || b.room?.ward?.id,
+      wardName: b.room?.ward?.name || b.room?.name || 'General Ward',
     }));
+
+    if (filter?.wardId && filter.wardId !== 'ALL') {
+      list = list.filter((b) => b.wardId === filter.wardId);
+    }
+    return list;
+  },
+
+  async createBed(payload: { bedNumber: string; roomId: string; dailyRate: number; description?: string; status?: string; isActive?: boolean }) {
+    const { data: existing } = await supabase
+      .from('beds')
+      .select('id')
+      .eq('roomId', payload.roomId)
+      .eq('bedNumber', payload.bedNumber.trim())
+      .maybeSingle();
+
+    if (existing) {
+      throw new Error(`Bed number "${payload.bedNumber}" already exists in this room.`);
+    }
+
+    const newBed = {
+      bedNumber: payload.bedNumber.trim(),
+      roomId: payload.roomId,
+      dailyRate: Number(payload.dailyRate) || 1000,
+      description: payload.description?.trim() || null,
+      status: payload.status === 'CLEANING' || payload.status === 'INACTIVE' ? payload.status : 'AVAILABLE',
+      isActive: payload.isActive !== false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase.from('beds').insert(newBed).select().single();
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('CREATE', 'BED', data.id, newBed);
+    return data;
+  },
+
+  async updateBed(id: string, payload: any) {
+    const cleanPayload = { ...payload };
+    // OCCUPIED status is controlled strictly by admission workflow
+    if (cleanPayload.status === 'OCCUPIED') {
+      delete cleanPayload.status;
+    }
+
+    const { data, error } = await supabase.from('beds').update(cleanPayload).eq('id', id).select().single();
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('UPDATE', 'BED', id, cleanPayload);
+    return data;
+  },
+
+  async deleteBed(id: string) {
+    const { data: bed } = await supabase.from('beds').select('*').eq('id', id).single();
+    if (!bed) throw new Error('Bed not found.');
+    if (bed.status === 'OCCUPIED' || bed.currentPatientId) {
+      throw new Error('Cannot delete an OCCUPIED bed. The patient must be discharged or transferred first.');
+    }
+
+    const { error } = await supabase.from('beds').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+    await supabaseService.logAudit('DELETE', 'BED', id, null, bed);
+    return { success: true };
+  },
+
+  // ─── ADMIN DASHBOARD STATS ──────────────────────────────────────────────────
+  async getAdminDashboardStats() {
+    const [{ data: wards }, { data: rooms }, { data: beds }, { data: admissions }, { data: patients }] = await Promise.all([
+      supabase.from('wards').select('id, isActive'),
+      supabase.from('rooms').select('id, isActive'),
+      supabase.from('beds').select('id, status, isActive'),
+      supabase.from('admissions').select('id').eq('status', 'ADMITTED'),
+      supabase.from('patients').select('id'),
+    ]);
+
+    const bedList = beds || [];
+    const roomList = rooms || [];
+    const wardList = wards || [];
+
+    const totalWards = wardList.length > 0 ? wardList.length : Array.from(new Set(roomList.map((r: any) => r.type || 'GENERAL'))).length;
+    const totalRooms = roomList.length;
+    const totalBeds = bedList.length;
+    const availableBeds = bedList.filter((b: any) => b.status === 'AVAILABLE').length;
+    const occupiedBeds = bedList.filter((b: any) => b.status === 'OCCUPIED').length;
+    const cleaningBeds = bedList.filter((b: any) => b.status === 'CLEANING').length;
+    const inactiveBeds = bedList.filter((b: any) => b.status === 'INACTIVE' || b.isActive === false).length;
+    const activeAdmissions = (admissions || []).length;
+    const totalPatients = (patients || []).length;
+
+    return {
+      totalWards,
+      totalRooms,
+      totalBeds,
+      availableBeds,
+      occupiedBeds,
+      cleaningBeds,
+      inactiveBeds,
+      activeAdmissions,
+      totalPatients,
+    };
   },
 
   async getActiveAdmissions() {

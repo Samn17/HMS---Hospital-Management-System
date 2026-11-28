@@ -172,15 +172,53 @@ export interface PatientAccount {
   payments: Payment[];
 }
 
-export type BedStatus = 'AVAILABLE' | 'OCCUPIED' | 'CLEANING';
+export type BedStatus = 'AVAILABLE' | 'OCCUPIED' | 'CLEANING' | 'INACTIVE';
 export type AdmissionStatus = 'ADMITTED' | 'DISCHARGED';
+
+export type WardType =
+  | 'GENERAL_MALE'
+  | 'GENERAL_FEMALE'
+  | 'SEMI_PRIVATE'
+  | 'PRIVATE'
+  | 'ICU'
+  | 'EMERGENCY'
+  | 'PEDIATRIC'
+  | 'MATERNITY'
+  | 'GENERAL';
+
+export interface Ward {
+  id: string;
+  name: string;
+  code: string;
+  type: string;
+  description?: string;
+  isActive: boolean;
+  rooms?: Room[];
+  totalRooms?: number;
+  totalBeds?: number;
+  availableBeds?: number;
+  occupiedBeds?: number;
+  cleaningBeds?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface Room {
   id: string;
   name: string;
+  code?: string;
   type: string;
   floor?: string;
+  wardId?: string;
+  ward?: Ward;
+  description?: string;
   isActive: boolean;
+  beds?: Bed[];
+  totalBeds?: number;
+  availableBeds?: number;
+  occupiedBeds?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Bed {
@@ -189,9 +227,14 @@ export interface Bed {
   roomId: string;
   roomName?: string;
   roomType?: string;
+  wardName?: string;
+  wardId?: string;
+  ward?: Ward;
   floor?: string;
   dailyRate: number;
   status: BedStatus;
+  isActive?: boolean;
+  description?: string;
   currentPatient?: Patient | null;
   currentStayId?: string | null;
   room?: Room;

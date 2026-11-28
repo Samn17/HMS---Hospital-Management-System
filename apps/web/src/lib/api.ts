@@ -88,10 +88,42 @@ class SupabaseApiAdapter {
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 
-      // 6. Admissions & Beds
-      if (path === '/admissions/beds' || path === '/beds') {
-        const data = await supabaseService.getBeds();
+      // 6. Admissions, Wards, Rooms & Beds
+      if (path === '/admin/stats') {
+        const data = await supabaseService.getAdminDashboardStats();
         return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/wards') {
+        const data = await supabaseService.getWards();
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/wards/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.getWard(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/rooms') {
+        const wardId = queryParams.get('wardId') || undefined;
+        const data = await supabaseService.getRooms(wardId);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/rooms/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.getRoom(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/admissions/beds' || path === '/beds') {
+        const wardId = queryParams.get('wardId') || undefined;
+        const roomId = queryParams.get('roomId') || undefined;
+        const status = queryParams.get('status') || undefined;
+        const data = await supabaseService.getBeds({ wardId, roomId, status });
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/beds/')) {
+        const id = path.split('/')[2];
+        const all = await supabaseService.getBeds();
+        const found = all.find((b: any) => b.id === id);
+        return { data: (found || null) as T, status: 200, statusText: 'OK' };
       }
       if (path === '/admissions/active') {
         const data = await supabaseService.getActiveAdmissions();
@@ -270,6 +302,20 @@ class SupabaseApiAdapter {
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 
+      // Wards, Rooms & Beds Management
+      if (path === '/wards') {
+        const data = await supabaseService.createWard(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
+      if (path === '/rooms') {
+        const data = await supabaseService.createRoom(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
+      if (path === '/beds') {
+        const data = await supabaseService.createBed(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
+
       // Admissions
       if (path === '/admissions') {
         const data = await supabaseService.admitPatient(payload);
@@ -365,7 +411,22 @@ class SupabaseApiAdapter {
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 
-      // Beds
+      // Wards, Rooms & Beds
+      if (path.startsWith('/wards/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateWard(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/rooms/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateRoom(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/beds/') && !path.endsWith('/status')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateBed(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path.startsWith('/beds/') || path.startsWith('/admissions/beds/')) {
         const parts = path.split('/');
         const id = parts[parts.length - 2];
@@ -399,8 +460,65 @@ class SupabaseApiAdapter {
     }
   }
 
+  async put<T = any>(url: string, payload?: any): Promise<ApiResponse<T>> {
+    const { path } = parseUrl(url);
+
+    try {
+      if (path.startsWith('/wards/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateWard(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/rooms/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateRoom(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/beds/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.updateBed(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      return this.patch<T>(url, payload);
+    } catch (err: any) {
+      return Promise.reject({
+        response: {
+          data: { message: err?.message || 'Update failed' },
+          status: 400,
+        },
+      });
+    }
+  }
+
   async delete<T = any>(url: string): Promise<ApiResponse<T>> {
-    return { data: {} as T, status: 200, statusText: 'OK' };
+    const { path } = parseUrl(url);
+
+    try {
+      if (path.startsWith('/wards/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.deleteWard(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/rooms/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.deleteRoom(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/beds/')) {
+        const id = path.split('/')[2];
+        const data = await supabaseService.deleteBed(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+
+      return { data: {} as T, status: 200, statusText: 'OK' };
+    } catch (err: any) {
+      return Promise.reject({
+        response: {
+          data: { message: err?.message || 'Delete operation failed' },
+          status: 400,
+        },
+      });
+    }
   }
 }
 

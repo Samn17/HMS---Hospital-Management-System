@@ -19,6 +19,7 @@ import {
   LogOut,
   Building2,
   Bed,
+  DoorClosed,
   FileText,
   BarChart3,
 } from 'lucide-react';
@@ -42,6 +43,9 @@ export function Sidebar({ role, userFullName, className }: SidebarProps) {
   const roleNavItems: Record<Role, NavItem[]> = {
     ADMIN: [
       { label: 'Overview', href: '/admin', icon: <LayoutDashboard className="w-5 h-5" /> },
+      { label: 'Wards', href: '/admin/wards', icon: <Building2 className="w-5 h-5" /> },
+      { label: 'Rooms', href: '/admin/rooms', icon: <DoorClosed className="w-5 h-5" /> },
+      { label: 'Beds', href: '/admin/beds', icon: <Bed className="w-5 h-5" /> },
       { label: 'Staff & Users', href: '/admin/users', icon: <Users className="w-5 h-5" /> },
       { label: 'Doctors & Fees', href: '/admin/doctors', icon: <Stethoscope className="w-5 h-5" /> },
       { label: 'Audit Logs', href: '/admin/audit', icon: <FileText className="w-5 h-5" /> },

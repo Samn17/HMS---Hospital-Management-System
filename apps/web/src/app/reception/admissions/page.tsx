@@ -496,7 +496,7 @@ export default function ReceptionAdmissionsPage() {
               <option value="">-- Choose Available Bed --</option>
               {availableBeds.map((b: Bed) => (
                 <option key={b.id} value={b.id}>
-                  {b.bedNumber} ({b.roomName || 'Ward'}) - {formatMoney(b.dailyRate)}/day
+                  {b.bedNumber} • {b.wardName ? `${b.wardName} - ` : ''}{b.roomName || 'Ward'} • {formatMoney(b.dailyRate)}/day
                 </option>
               ))}
             </select>
@@ -632,7 +632,7 @@ export default function ReceptionAdmissionsPage() {
                 .filter((b: Bed) => b.id !== selectedBedForStay?.id)
                 .map((b: Bed) => (
                   <option key={b.id} value={b.id}>
-                    {b.bedNumber} ({b.roomName || 'Ward'}) - {formatMoney(b.dailyRate)}/day
+                    {b.bedNumber} • {b.wardName ? `${b.wardName} - ` : ''}{b.roomName || 'Ward'} • {formatMoney(b.dailyRate)}/day
                   </option>
                 ))}
             </select>
