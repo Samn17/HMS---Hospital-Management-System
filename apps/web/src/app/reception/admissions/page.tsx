@@ -69,16 +69,17 @@ export default function ReceptionAdmissionsPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'CLEANING'>('ALL');
 
   // Fetch admission live charges when managing a stay
-  const activeAdmissionId = selectedBedForStay?.currentStayId ? null : null; // fetch by patient active admission
-  const { data: activeAdmissionData, mutate: mutateAdmission } = useSWR(
-    selectedBedForStay?.currentPatient?.id
-      ? `/admissions/patient/${selectedBedForStay.currentPatient.id}`
+  const selectedPatientForStay = selectedBedForStay?.currentPatient?.id || null;
+  const { data: activeAdmissionData, error: admissionError, mutate: mutateAdmission } = useSWR(
+    selectedPatientForStay
+      ? `/admissions/patient/${selectedPatientForStay}`
       : null,
     fetcher,
   );
 
+  const resolvedAdmissionId = activeAdmissionData?.id || null;
   const { data: liveCharges, mutate: mutateCharges } = useSWR(
-    activeAdmissionData?.id ? `/admissions/${activeAdmissionData.id}/charges` : null,
+    resolvedAdmissionId ? `/admissions/${resolvedAdmissionId}/charges` : null,
     fetcher,
   );
 
@@ -142,7 +143,7 @@ export default function ReceptionAdmissionsPage() {
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const admissionId = activeAdmissionData?.id || (selectedBedForStay as any)?.currentStay?.admissionId;
+    const admissionId = resolvedAdmissionId || (selectedBedForStay as any)?.currentStay?.admissionId;
     if (!admissionId || !newBedId) {
       setActionError('Please select a destination bed for the transfer.');
       return;
@@ -168,7 +169,7 @@ export default function ReceptionAdmissionsPage() {
 
   const handleAddServiceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const admissionId = activeAdmissionData?.id || (selectedBedForStay as any)?.currentStay?.admissionId;
+    const admissionId = resolvedAdmissionId || (selectedBedForStay as any)?.currentStay?.admissionId;
     if (!admissionId) {
       setActionError('Active admission record could not be found.');
       return;
@@ -197,7 +198,7 @@ export default function ReceptionAdmissionsPage() {
   };
 
   const handleDischarge = async () => {
-    const admissionId = activeAdmissionData?.id || (selectedBedForStay as any)?.currentStay?.admissionId;
+    const admissionId = resolvedAdmissionId || (selectedBedForStay as any)?.currentStay?.admissionId;
     if (!admissionId) {
       setActionError('Active admission record not found. Unable to discharge.');
       return;
@@ -530,7 +531,7 @@ export default function ReceptionAdmissionsPage() {
         isOpen={Boolean(selectedBedForStay)}
         onClose={() => setSelectedBedForStay(null)}
         title={`Inpatient Stay: ${selectedBedForStay?.currentPatient?.fullName || 'Patient'}`}
-        description={`Bed ${selectedBedForStay?.bedNumber} • ${selectedBedForStay?.roomName || (selectedBedForStay as any)?.room?.name || 'General Ward'} • MR: ${selectedBedForStay?.currentPatient?.mrNumber || 'N/A'}`}
+        description={`Bed ${selectedBedForStay?.bedNumber} • ${selectedBedForStay?.roomName && selectedBedForStay.roomName !== 'undefined' ? selectedBedForStay.roomName : (selectedBedForStay as any)?.room?.name || 'General Ward'} • MR: ${selectedBedForStay?.currentPatient?.mrNumber || 'N/A'}`}
       >
         <div className="space-y-5">
           {/* Live Charges Breakdown */}
@@ -559,6 +560,8 @@ export default function ReceptionAdmissionsPage() {
                   <span className="font-mono text-teal-800">{formatMoney(liveCharges.grandTotal)}</span>
                 </div>
               </div>
+            ) : admissionError || activeAdmissionData === null ? (
+              <p className="text-xs text-amber-700">No active admission record found for this patient.</p>
             ) : (
               <p className="text-xs text-gray-400">Loading accrued rent...</p>
             )}

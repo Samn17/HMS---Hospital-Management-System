@@ -418,59 +418,44 @@ export const supabaseService = {
   // ─── BILLING & PATIENT ACCOUNTS ───────────────────────────────────────────
   async resolveAccountId(idOrPatientId: string): Promise<string> {
     if (!idOrPatientId) throw new Error('Account ID or Patient ID is required.');
+
+    // Helper: validate UUID format
+    const isValidUUID = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
     
-    // Check if it's already an account id
-    const { data: accById } = await supabase.from('patient_accounts').select('id').eq('id', idOrPatientId).maybeSingle();
-    if (accById) return accById.id;
+    // Check if it's already an account id (only if it looks like a UUID)
+    if (isValidUUID(idOrPatientId)) {
+      const { data: accById } = await supabase.from('patient_accounts').select('id').eq('id', idOrPatientId).maybeSingle();
+      if (accById) return accById.id;
+    }
 
-    // Check if it's a patient id
-    const { data: accByPatient } = await supabase.from('patient_accounts').select('id').eq('patientId', idOrPatientId).maybeSingle();
-    if (accByPatient) return accByPatient.id;
+    // Check if it's a patient id — also fetch the account id to validate it
+    if (isValidUUID(idOrPatientId)) {
+      const { data: accByPatient } = await supabase.from('patient_accounts').select('id').eq('patientId', idOrPatientId).maybeSingle();
+      if (accByPatient) {
+        // Guard: if the stored account id is not a valid UUID, delete the corrupt row and re-create
+        if (!isValidUUID(accByPatient.id)) {
+          console.warn(`[resolveAccountId] Found corrupt account id "${accByPatient.id}" for patient ${idOrPatientId}. Re-creating...`);
+          await supabase.from('payments').delete().eq('patientAccountId', accByPatient.id);
+          await supabase.from('account_items').delete().eq('patientAccountId', accByPatient.id);
+          await supabase.from('patient_accounts').delete().eq('id', accByPatient.id);
+          // Fall through to auto-create below
+        } else {
+          return accByPatient.id;
+        }
+      }
+    }
 
-    // If patient exists without account, auto-create account
+    // If patient exists without account (or corrupt account was cleaned), auto-create account
     const { data: patient } = await supabase.from('patients').select('id').eq('id', idOrPatientId).maybeSingle();
     if (patient) {
-      const { data: newAcc } = await supabase
-        .from('patient_accounts')
-        .insert({
-          patientId: patient.id,
-          balance: 0,
-          totalCharges: 0,
-          directPaid: 0,
-          accountPaid: 0,
-        })
-        .select('id')
-        .single();
-      if (newAcc) return newAcc.id;
-    }
-
-    throw new Error('Patient account could not be found or initialized.');
-  },
-
-  async getPatientAccount(idOrPatientId: string) {
-    if (!idOrPatientId || idOrPatientId === 'undefined' || idOrPatientId === 'null') return null;
-
-    // Try finding by patientId first
-    let { data: account } = await supabase
-      .from('patient_accounts')
-      .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
-      .eq('patientId', idOrPatientId)
-      .maybeSingle();
-
-    // If not found by patientId, try by id
-    if (!account) {
-      const { data: accById } = await supabase
-        .from('patient_accounts')
-        .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
-        .eq('id', idOrPatientId)
-        .maybeSingle();
-      account = accById;
-    }
-
-    // Auto-create if patient exists but account does not
-    if (!account) {
-      const { data: patient } = await supabase.from('patients').select('id').eq('id', idOrPatientId).maybeSingle();
-      if (patient) {
+      // Double-check: delete any remaining corrupt accounts for this patient
+      const { data: existing } = await supabase.from('patient_accounts').select('id').eq('patientId', patient.id).maybeSingle();
+      if (existing && !isValidUUID(existing.id)) {
+        await supabase.from('payments').delete().eq('patientAccountId', existing.id);
+        await supabase.from('account_items').delete().eq('patientAccountId', existing.id);
+        await supabase.from('patient_accounts').delete().eq('id', existing.id);
+      }
+      if (!existing || !isValidUUID(existing.id)) {
         const { data: newAcc } = await supabase
           .from('patient_accounts')
           .insert({
@@ -480,9 +465,80 @@ export const supabaseService = {
             directPaid: 0,
             accountPaid: 0,
           })
-          .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+          .select('id')
           .single();
-        account = newAcc;
+        if (newAcc) return newAcc.id;
+      } else {
+        return existing.id;
+      }
+    }
+
+    throw new Error('Patient account could not be found or initialized.');
+  },
+
+  async getPatientAccount(idOrPatientId: string) {
+    if (!idOrPatientId || idOrPatientId === 'undefined' || idOrPatientId === 'null') return null;
+
+    const isValidUUID = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+
+    // Only query by patientId or id if the value is a valid UUID (avoids Postgres UUID parse errors)
+    let account: any = null;
+
+    if (isValidUUID(idOrPatientId)) {
+      // Try finding by patientId first
+      const { data: accByPatient } = await supabase
+        .from('patient_accounts')
+        .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+        .eq('patientId', idOrPatientId)
+        .maybeSingle();
+      account = accByPatient;
+
+      // If not found by patientId, try by id
+      if (!account) {
+        const { data: accById } = await supabase
+          .from('patient_accounts')
+          .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+          .eq('id', idOrPatientId)
+          .maybeSingle();
+        account = accById;
+      }
+    }
+
+    // If the account found has a corrupt (non-UUID) id, clean up and re-create
+    if (account && !isValidUUID(account.id)) {
+      console.warn(`[getPatientAccount] Found corrupt account id "${account.id}". Cleaning up...`);
+      await supabase.from('payments').delete().eq('patientAccountId', account.id);
+      await supabase.from('account_items').delete().eq('patientAccountId', account.id);
+      await supabase.from('patient_accounts').delete().eq('id', account.id);
+      account = null;
+    }
+
+    // Auto-create if patient exists but account does not
+    if (!account && isValidUUID(idOrPatientId)) {
+      const { data: patient } = await supabase.from('patients').select('id').eq('id', idOrPatientId).maybeSingle();
+      if (patient) {
+        // Check if there's already an account (maybe created concurrently)
+        const { data: existingAcc } = await supabase
+          .from('patient_accounts')
+          .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+          .eq('patientId', patient.id)
+          .maybeSingle();
+        if (existingAcc && isValidUUID(existingAcc.id)) {
+          account = existingAcc;
+        } else {
+          const { data: newAcc } = await supabase
+            .from('patient_accounts')
+            .insert({
+              patientId: patient.id,
+              balance: 0,
+              totalCharges: 0,
+              directPaid: 0,
+              accountPaid: 0,
+            })
+            .select('*, patient:patients(*), items:account_items(*), payments:payments(*)')
+            .single();
+          account = newAcc;
+        }
       }
     }
 
@@ -620,19 +676,20 @@ export const supabaseService = {
 
   async getPatientActiveAdmission(patientId: string) {
     if (!patientId) return null;
+    // Use .limit(1) instead of .maybeSingle() to avoid error when multiple active admissions exist
     const { data, error } = await supabase
       .from('admissions')
       .select('*, patient:patients(*), stays:bed_stays(*, bed:beds(*, room:rooms(*))), services:admission_services(*)')
       .eq('patientId', patientId)
       .eq('status', 'ADMITTED')
       .order('createdAt', { ascending: false })
-      .maybeSingle();
+      .limit(1);
 
     if (error) {
       console.error('Error fetching patient active admission:', error);
       return null;
     }
-    return data;
+    return data && data.length > 0 ? data[0] : null;
   },
 
   async getAdmissionCharges(admissionId: string) {
@@ -806,20 +863,24 @@ export const supabaseService = {
 
     // Also post to patient account
     const { data: adm } = await supabase.from('admissions').select('patientId').eq('id', admissionId).single();
-    if (adm) {
-      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', adm.patientId).maybeSingle();
-      if (acc) {
-        await supabase.from('account_items').insert({
-          patientAccountId: acc.id,
-          source: 'SERVICE',
-          description: `Inpatient Service: ${payload.description}`,
-          quantity: qty,
-          unitPrice,
-          amount,
-          discount: 0,
-          status: 'PENDING',
-        });
-        await supabaseService.recalculateAccountBalance(acc.id);
+    if (adm?.patientId) {
+      try {
+        const accountId = await supabaseService.resolveAccountId(adm.patientId);
+        if (accountId) {
+          await supabase.from('account_items').insert({
+            patientAccountId: accountId,
+            source: 'SERVICE',
+            description: `Inpatient Service: ${payload.description}`,
+            quantity: qty,
+            unitPrice,
+            amount,
+            discount: 0,
+            status: 'PENDING',
+          });
+          await supabaseService.recalculateAccountBalance(accountId);
+        }
+      } catch (accErr) {
+        console.warn('Failed to post service charge to patient account:', accErr);
       }
     }
 
@@ -867,29 +928,33 @@ export const supabaseService = {
     // 3. Calculate any additional accrued days rent beyond Day 1
     const charges = await supabaseService.getAdmissionCharges(admissionId);
     if (charges && admission.patientId) {
-      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', admission.patientId).maybeSingle();
-      if (acc) {
-        const { data: existingRentItems } = await supabase
-          .from('account_items')
-          .select('amount')
-          .eq('patientAccountId', acc.id)
-          .eq('source', 'ROOM_RENT');
-        
-        const alreadyChargedRent = (existingRentItems || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-        const rentDifference = charges.totalRent - alreadyChargedRent;
-        if (rentDifference > 0) {
-          await supabase.from('account_items').insert({
-            patientAccountId: acc.id,
-            source: 'ROOM_RENT',
-            description: `Accrued Bed Rent (Final Discharge Settlement)`,
-            quantity: 1,
-            unitPrice: rentDifference,
-            amount: rentDifference,
-            discount: 0,
-            status: 'PENDING',
-          });
-          await supabaseService.recalculateAccountBalance(acc.id);
+      try {
+        const accountId = await supabaseService.resolveAccountId(admission.patientId);
+        if (accountId) {
+          const { data: existingRentItems } = await supabase
+            .from('account_items')
+            .select('amount')
+            .eq('patientAccountId', accountId)
+            .eq('source', 'ROOM_RENT');
+          
+          const alreadyChargedRent = (existingRentItems || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+          const rentDifference = charges.totalRent - alreadyChargedRent;
+          if (rentDifference > 0) {
+            await supabase.from('account_items').insert({
+              patientAccountId: accountId,
+              source: 'ROOM_RENT',
+              description: `Accrued Bed Rent (Final Discharge Settlement)`,
+              quantity: 1,
+              unitPrice: rentDifference,
+              amount: rentDifference,
+              discount: 0,
+              status: 'PENDING',
+            });
+            await supabaseService.recalculateAccountBalance(accountId);
+          }
         }
+      } catch (accErr) {
+        console.warn('Failed to settle final accrued rent to account:', accErr);
       }
     }
 
