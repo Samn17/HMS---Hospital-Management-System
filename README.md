@@ -80,7 +80,7 @@ Hospitals operate across multiple departments that often suffer from data silos:
 | **Billing & Accounts** | `apps/api/src/billing`<br>`apps/web/src/app/reception/billing` | Unified patient accounts, automatic charge posting, partial/full settlements, discount authorization, thermal receipts. |
 | **Laboratory** | `apps/api/src/lab`<br>`apps/web/src/app/lab` | Diagnostic test catalog, order workflow, specimen collection, result entry, printable lab sheets. |
 | **Pharmacy** | `apps/api/src/pharmacy`<br>`apps/web/src/app/pharmacy` | Stock inventory, batch tracking with expiry dates, stock receipts, dispensary point-of-sale checkout. |
-| **Admin & Reports** | `apps/api/src/users`, `reports`, `audit`, `settings`<br>`apps/web/src/app/admin` | Staff account provisioning, role toggles, audit logs, daily cashier revenue collection reports. |
+| **Admin & Reports** | `apps/api/src/users`, `reports`, `audit`, `settings`<br>`apps/web/src/app/admin` | Staff account provisioning, role toggles, ward/room/bed management (`/admin/wards`, `/admin/rooms`, `/admin/beds`), audit logs, daily cashier revenue collection reports. |
 
 ---
 
@@ -104,7 +104,7 @@ graph TD
     Pharmacy -->|Posts Rx Charges| Reception
 ```
 
-- **ADMIN:** Full system access. Staff management, doctor schedules, audit trails, system settings, and daily financial revenue reports.
+- **ADMIN:** Full system access. Staff management, doctor schedules, ward/room/bed configuration, audit trails, system settings, and daily financial revenue reports.
 - **RECEPTION:** Patient registration, appointment scheduling, queue management, bed board admissions, inpatient bed transfers, discharge finalization, fee collection, and receipts.
 - **DOCTOR:** Access to their own daily patient queue, consultation room, patient vitals recording, diagnosis, prescription items, lab test ordering, and inpatient admission referrals.
 - **LABORATORY:** Laboratory orders queue, test parameter result entry, reference ranges, critical flag assignments, diagnostic report generation.
@@ -285,9 +285,10 @@ If you prefer using **Supabase** instead of a local Docker database:
 1. Create a free project at [supabase.com](https://supabase.com).
 2. Go to your Supabase project dashboard > **SQL Editor**.
 3. Open `SUPABASE_SETUP.sql` from this repository and run it in the SQL Editor.
-   - This creates all 26 tables, relationships, indexes, RLS policies, and seed data.
-4. Copy your project URL and publishable/anon key from **Project Settings > API**.
-5. Update `apps/web/.env.local`:
+   - This creates all core tables, relationships, indexes, RLS policies, and seed data.
+4. *(Optional)* Run `MIGRATION_WARDS_ROOMS_BEDS.sql` in the SQL Editor to create the native `public.wards` table and extended `rooms`/`beds` columns (otherwise the app automatically persists ward and room/bed metadata via `system_settings`).
+5. Copy your project URL and publishable/anon key from **Project Settings > API**.
+6. Update `apps/web/.env.local`:
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://<your-project-id>.supabase.co
    NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-anon-publishable-key>

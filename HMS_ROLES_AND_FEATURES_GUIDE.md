@@ -82,6 +82,9 @@ The Administrator role provides top-level governance, financial oversight, user 
 /admin
   ├── /admin/users        (Staff and system user accounts)
   ├── /admin/doctors      (Doctors roster, specialties & consultation fees)
+  ├── /admin/wards        (Hospital wards: General, Private, ICU, Pediatric, Maternity)
+  ├── /admin/rooms        (Rooms mapped to wards with floor & room type)
+  ├── /admin/beds         (Beds mapped to rooms with daily tariff & occupancy status)
   ├── /admin/audit        (System-wide immutable security audit log)
   ├── /admin/reports      (Daily cashier collection & revenue register)
   └── /admin/settings     (Hospital name, address, tax, currency profile)
@@ -89,9 +92,13 @@ The Administrator role provides top-level governance, financial oversight, user 
 
 #### Key Capabilities & Features:
 1. **Executive Dashboard (`/admin`)**:
-   - High-level KPIs: Total Patient Registrations, Today's Active Consultations, Occupied Inpatient Beds, Low-Stock Medication Warnings, and Today's Gross Collections.
-   - Quick navigational shortcuts to user administration, audit trail, and revenue registers.
-2. **Staff & User Management (`/admin/users`)**:
+   - High-level KPIs: Total Patient Registrations, Today's Active Consultations, Inpatient Wards, Rooms & Occupied Beds, Low-Stock Medication Warnings, and Today's Gross Collections.
+   - Quick navigational shortcuts to ward/room/bed management, user administration, audit trail, and revenue registers.
+2. **Ward, Room & Bed Management (`/admin/wards`, `/admin/rooms`, `/admin/beds`)**:
+   - **Ward Management (`/admin/wards`)**: Create, edit, search, activate/deactivate, and safely delete wards (blocked if dependent rooms exist), with live room/bed occupancy counts. Supports dual-layer persistence (`public.wards` when migrated via `MIGRATION_WARDS_ROOMS_BEDS.sql`, with automatic `system_settings` JSONB fallback).
+   - **Room Management (`/admin/rooms`)**: Create, edit, filter by ward, activate/deactivate, and safely delete rooms (blocked if dependent beds exist).
+   - **Bed Management (`/admin/beds`)**: Create, edit, assign bed numbers, configure daily bed rent (`PKR`), filter by ward/room/occupancy status (`AVAILABLE`, `OCCUPIED`, `CLEANING`), and protect occupied beds from deletion.
+3. **Staff & User Management (`/admin/users`)**:
    - Create new staff accounts with assigned roles (`ADMIN`, `RECEPTION`, `DOCTOR`, `LAB`, `PHARMACY`).
    - Instant activation/deactivation toggle to revoke access without deleting historic records.
    - Password reset functionality.

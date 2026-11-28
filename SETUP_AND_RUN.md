@@ -53,7 +53,12 @@ If you need to initialize or reset the database:
 1. Open your [Supabase SQL Editor](https://supabase.com/dashboard/project/ngutxamtoffwrireyeqb).
 2. Copy the entire contents of `SUPABASE_SETUP.sql`.
 3. Paste into the SQL query window and click **Run**.
-4. The database is immediately initialized with all 26 tables, RLS security policies, and seed data.
+4. The database is immediately initialized with all core tables, RLS security policies, and seed data.
+
+### Optional: Native Wards, Rooms & Beds Migration
+Ward, Room, and Bed management works out of the box using a dual-layer persistence strategy (native tables when present, automatic `system_settings` JSONB fallback otherwise). To also enable the native `public.wards` table and extended `rooms`/`beds` columns in PostgreSQL:
+1. Open your Supabase **SQL Editor**.
+2. Paste and run **`MIGRATION_WARDS_ROOMS_BEDS.sql`**.
 
 ---
 
@@ -74,15 +79,18 @@ pnpm dev
 
 ---
 
-## 7. Build for Production
+## 7. Build & Verify for Production
 
-To verify TypeScript types and generate the optimized production build:
+To verify TypeScript types, ESLint rules, and generate the optimized production build:
 
 ```bash
 # Type-check
-pnpm --filter @hms/web exec tsc --noEmit
+pnpm --filter @hms/web typecheck
 
-# Production build (24 routes)
+# Lint check
+pnpm --filter @hms/web lint
+
+# Production build
 pnpm --filter @hms/web build
 ```
 
@@ -128,11 +136,12 @@ The system initializes pre-configured accounts for each role:
 3. Add medicines to the cart (stock is deducted automatically using earliest-expiry **FEFO** logic).
 4. Receive new stock batches via the **Receive Stock Batch** modal.
 
-### Flow 4: Inpatient Wards & Room Rent
-1. Sign in as **`reception`** → Go to **Wards & Beds** (`/reception/admissions`).
-2. Admit patient to an available bed segment (General, Semi-Private, Private, ICU).
-3. Open active stay modal to view accrued room rent (24-hour cycle) and post nursing/clinical services.
-4. Transfer patient bed or finalize stay via **Discharge Patient**.
+### Flow 4: Inpatient Wards, Rooms & Beds
+1. Sign in as **`admin`** → Manage **Wards** (`/admin/wards`), **Rooms** (`/admin/rooms`), and **Beds** (`/admin/beds`) with daily tariffs.
+2. Sign in as **`reception`** → Go to **Wards & Beds** (`/reception/admissions`).
+3. Admit patient to an available bed segment (General, Semi-Private, Private, ICU).
+4. Open active stay modal to view accrued room rent (24-hour cycle) and post nursing/clinical services.
+5. Transfer patient bed or finalize stay via **Discharge Patient**.
 
 ### Flow 5: Billing & Collections
 1. Sign in as **`reception`** → Open **Patient Account & Billing** (`/reception/billing/[patientId]`).
