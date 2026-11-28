@@ -156,6 +156,19 @@ class SupabaseApiAdapter {
         const data = await supabaseService.getPharmacyInventory();
         return { data: data as T, status: 200, statusText: 'OK' };
       }
+      if (path === '/pharmacy/stock') {
+        const data = await supabaseService.getPharmacyStockFlat();
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/pharmacy/medicines') {
+        const q = queryParams.get('q') || undefined;
+        const data = await supabaseService.getMedicines(q);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/pharmacy/alerts') {
+        const data = await supabaseService.getPharmacyAlerts();
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path === '/pharmacy/batches') {
         const medicineId = queryParams.get('medicineId') || undefined;
         const data = await supabaseService.getStockBatches(medicineId);
@@ -175,10 +188,22 @@ class SupabaseApiAdapter {
         const data = await supabaseService.getLabOrders();
         return { data: data as T, status: 200, statusText: 'OK' };
       }
+      if (path.startsWith('/lab/orders/') && path.endsWith('/report')) {
+        const id = path.split('/')[3];
+        const data = await supabaseService.getLabOrder(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path.startsWith('/lab/orders/') || path.startsWith('/lab-orders/')) {
         const parts = path.split('/');
         const id = parts[parts.length - 1];
         const data = await supabaseService.getLabOrder(id);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+
+      // Receipts
+      if (path.startsWith('/receipts/') && path.endsWith('/thermal')) {
+        const paymentId = path.split('/')[2];
+        const data = await supabaseService.getThermalReceipt(paymentId);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 
@@ -262,15 +287,20 @@ class SupabaseApiAdapter {
         const data = await supabaseService.createVisit(payload);
         return { data: data as T, status: 201, statusText: 'Created' };
       }
-      if (path.includes('/prescription')) {
-        // Handled within visit or direct
-        return { data: { success: true } as T, status: 201, statusText: 'Created' };
+      if (path.startsWith('/visits/') && path.includes('/prescription')) {
+        const visitId = path.split('/')[2];
+        const data = await supabaseService.createPrescription(visitId, payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
       }
-      if (path.includes('/lab-orders')) {
-        return { data: { success: true } as T, status: 201, statusText: 'Created' };
+      if (path.startsWith('/visits/') && path.includes('/lab-orders')) {
+        const visitId = path.split('/')[2];
+        const data = await supabaseService.createLabOrdersForVisit(visitId, payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
       }
-      if (path.includes('/admission-request')) {
-        return { data: { success: true } as T, status: 201, statusText: 'Created' };
+      if (path.startsWith('/visits/') && path.includes('/admission-request')) {
+        const visitId = path.split('/')[2];
+        const data = await supabaseService.createAdmissionRequest(visitId, payload?.reason || '');
+        return { data: data as T, status: 201, statusText: 'Created' };
       }
 
       // Billing
@@ -348,6 +378,10 @@ class SupabaseApiAdapter {
       }
 
       // Lab
+      if (path === '/lab/orders' || path === '/lab-orders') {
+        const data = await supabaseService.createWalkInLabOrder(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
       if (path.includes('/results')) {
         const orderId = path.split('/')[3];
         const data = await supabaseService.saveLabResults(orderId, payload.results || [payload]);
@@ -359,7 +393,9 @@ class SupabaseApiAdapter {
         return { data: data as T, status: 201, statusText: 'Created' };
       }
       if (path.includes('/bill')) {
-        return { data: { success: true } as T, status: 200, statusText: 'OK' };
+        const orderId = path.split('/')[3];
+        const data = await supabaseService.billLabOrder(orderId, payload?.billingMode || 'DIRECT');
+        return { data: data as T, status: 200, statusText: 'OK' };
       }
 
       // Users & Settings
@@ -435,10 +471,23 @@ class SupabaseApiAdapter {
       }
 
       // Lab
+      if (path.startsWith('/lab/orders/') && path.includes('/items/')) {
+        const parts = path.split('/');
+        const orderId = parts[3];
+        const itemId = parts[5];
+        const data = await supabaseService.updateLabOrderItem(orderId, itemId, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path.includes('/status') && (path.includes('/lab/') || path.includes('/lab-orders/'))) {
         const parts = path.split('/');
         const id = parts[parts.length - 2];
         const data = await supabaseService.updateLabOrderStatus(id, payload.status);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/lab-orders/') || path.startsWith('/lab/orders/')) {
+        const parts = path.split('/');
+        const id = parts[parts.length - 1];
+        const data = await supabaseService.completeLabOrderWithNotes(id, payload);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 

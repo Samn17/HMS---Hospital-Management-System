@@ -136,6 +136,7 @@ export default function DoctorConsultationPage() {
       const visitPayload = {
         appointmentId,
         patientId: appointment.patientId,
+        doctorId: appointment.doctorId,
         symptoms,
         diagnosis,
         vitals,

@@ -319,11 +319,21 @@ export const supabaseService = {
   },
 
   async createVisit(payload: any) {
+    let doctorId = payload.doctorId;
+    if (!doctorId && payload.appointmentId) {
+      const { data: appt } = await supabase
+        .from('appointments')
+        .select('doctorId')
+        .eq('id', payload.appointmentId)
+        .maybeSingle();
+      if (appt?.doctorId) doctorId = appt.doctorId;
+    }
+
     // 1. Insert Visit record
     const visitData = {
       appointmentId: payload.appointmentId,
       patientId: payload.patientId,
-      doctorId: payload.doctorId,
+      doctorId,
       symptoms: payload.symptoms || '',
       diagnosis: payload.diagnosis || '',
       vitals: payload.vitals || {},
@@ -340,79 +350,176 @@ export const supabaseService = {
 
     // 3. Insert Prescription if medications provided
     if (payload.prescriptions && payload.prescriptions.length > 0) {
-      const { data: presc, error: pError } = await supabase
-        .from('prescriptions')
-        .insert({
-          visitId: visit.id,
-          patientId: payload.patientId,
-          doctorId: payload.doctorId,
-          instructions: payload.prescriptionInstructions || '',
-        })
-        .select()
-        .single();
-
-      if (!pError && presc) {
-        const items = payload.prescriptions.map((p: any) => ({
-          prescriptionId: presc.id,
-          medicineName: p.medicineName,
-          dosage: p.dosage || '1 tablet',
-          frequency: p.frequency || 'Twice daily',
-          durationDays: Number(p.durationDays || 5),
-          instructions: p.instructions || '',
-        }));
-        await supabase.from('prescription_items').insert(items);
-      }
+      await supabaseService.createPrescription(visit.id, {
+        items: payload.prescriptions,
+        instructions: payload.prescriptionInstructions,
+      });
     }
 
     // 4. Create Lab Order if lab tests selected
     if (payload.labTestIds && payload.labTestIds.length > 0) {
-      const { data: tests } = await supabase.from('lab_tests').select('*').in('id', payload.labTestIds);
-      if (tests && tests.length > 0) {
-        const orderNumber = `LAB-${Date.now().toString().slice(-6)}`;
-        const { data: order } = await supabase
-          .from('lab_orders')
-          .insert({
-            orderNumber,
-            patientId: payload.patientId,
-            doctorId: payload.doctorId,
-            status: 'PENDING',
-            billingMode: 'ACCOUNT',
-          })
-          .select()
-          .single();
+      await supabaseService.createLabOrdersForVisit(visit.id, { labTestIds: payload.labTestIds });
+    }
 
-        if (order) {
-          const orderItems = tests.map((t) => ({
-            labOrderId: order.id,
-            testId: t.id,
-            testName: t.testName,
-            price: t.price,
-            normalRange: t.normalRange,
-            unit: t.unit,
-          }));
-          await supabase.from('lab_order_items').insert(orderItems);
+    return visit;
+  },
 
-          // Post to patient account
-          const totalLabPrice = tests.reduce((sum, t) => sum + Number(t.price), 0);
-          const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
-          if (acc) {
-            await supabase.from('account_items').insert({
-              patientAccountId: acc.id,
-              source: 'LAB',
-              description: `Diagnostic Lab Order #${orderNumber} (${tests.length} tests)`,
-              quantity: 1,
-              unitPrice: totalLabPrice,
-              amount: totalLabPrice,
-              discount: 0,
-              status: 'PENDING',
-            });
-            await supabaseService.recalculateAccountBalance(acc.id);
-          }
+  async createPrescription(visitId: string, payload: { items: any[]; instructions?: string }) {
+    const validItems = (payload.items || []).filter((p: any) => p.medicineName && p.medicineName.trim());
+    if (validItems.length === 0) return null;
+
+    const { data: visit, error: vError } = await supabase
+      .from('visits')
+      .select('id, patientId, doctorId')
+      .eq('id', visitId)
+      .single();
+    if (vError || !visit) throw new Error(vError?.message || 'Visit not found');
+
+    const { data: presc, error: pError } = await supabase
+      .from('prescriptions')
+      .insert({
+        visitId: visit.id,
+        patientId: visit.patientId,
+        doctorId: visit.doctorId,
+        instructions: payload.instructions || '',
+      })
+      .select()
+      .single();
+
+    if (pError) throw new Error(pError.message);
+
+    const items = validItems.map((p: any) => ({
+      prescriptionId: presc.id,
+      medicineName: p.medicineName.trim(),
+      dosage: p.dosage || '1 tablet',
+      frequency: p.frequency || 'Twice daily',
+      durationDays: Number(p.durationDays || 5),
+      instructions: p.instructions || '',
+    }));
+    const { error: iError } = await supabase.from('prescription_items').insert(items);
+    if (iError) throw new Error(iError.message);
+
+    return presc;
+  },
+
+  async createLabOrdersForVisit(visitId: string, payload: { testNames?: string[]; labTestIds?: string[] }) {
+    const { data: visit, error: vError } = await supabase
+      .from('visits')
+      .select('id, patientId, doctorId')
+      .eq('id', visitId)
+      .single();
+    if (vError || !visit) throw new Error(vError?.message || 'Visit not found');
+
+    const { data: catalog } = await supabase.from('lab_tests').select('*').eq('isActive', true);
+    const allTests = catalog || [];
+
+    const matchedTests: Array<{ id?: string; testName: string; price: number; normalRange?: string; unit?: string }> = [];
+
+    if (payload.labTestIds && payload.labTestIds.length > 0) {
+      for (const tid of payload.labTestIds) {
+        const found = allTests.find((t: any) => t.id === tid);
+        if (found) matchedTests.push(found);
+      }
+    }
+
+    if (payload.testNames && payload.testNames.length > 0) {
+      for (const name of payload.testNames) {
+        const lower = name.trim().toLowerCase();
+        const found = allTests.find(
+          (t: any) => t.testName?.toLowerCase() === lower || t.testName?.toLowerCase().includes(lower) || lower.includes(t.testName?.toLowerCase() || '')
+        );
+        if (found) {
+          matchedTests.push(found);
+        } else {
+          matchedTests.push({ testName: name.trim(), price: 1000, normalRange: 'See reference', unit: '' });
         }
       }
     }
 
-    return visit;
+    if (matchedTests.length === 0) return null;
+
+    const orderNumber = `LAB-${Date.now().toString().slice(-6)}`;
+    const { data: order, error: oError } = await supabase
+      .from('lab_orders')
+      .insert({
+        orderNumber,
+        patientId: visit.patientId,
+        doctorId: visit.doctorId,
+        status: 'PENDING',
+        billingMode: 'ACCOUNT',
+      })
+      .select()
+      .single();
+
+    if (oError || !order) throw new Error(oError?.message || 'Failed to create lab order');
+
+    const orderItems = matchedTests.map((t) => ({
+      labOrderId: order.id,
+      testId: t.id || null,
+      testName: t.testName,
+      price: Number(t.price || 1000),
+      normalRange: t.normalRange || '',
+      unit: t.unit || '',
+    }));
+    const { error: oiError } = await supabase.from('lab_order_items').insert(orderItems);
+    if (oiError) throw new Error(oiError.message);
+
+    // Post to patient account
+    const totalLabPrice = orderItems.reduce((sum, t) => sum + Number(t.price), 0);
+    try {
+      const accountId = await supabaseService.resolveAccountId(visit.patientId);
+      await supabase.from('account_items').insert({
+        patientAccountId: accountId,
+        source: 'LAB',
+        description: `Diagnostic Lab Order #${orderNumber} (${orderItems.length} tests)`,
+        quantity: 1,
+        unitPrice: totalLabPrice,
+        amount: totalLabPrice,
+        discount: 0,
+        status: 'PENDING',
+      });
+      await supabaseService.recalculateAccountBalance(accountId);
+    } catch (e) {
+      console.warn('Could not post lab order fee to patient account:', e);
+    }
+
+    return order;
+  },
+
+  async createAdmissionRequest(visitId: string, reason: string) {
+    const { data: visit } = await supabase
+      .from('visits')
+      .select('id, patientId, doctorId, patient:patients(fullName, mrNumber)')
+      .eq('id', visitId)
+      .maybeSingle();
+
+    const { data: settingRow } = await supabase
+      .from('system_settings')
+      .select('value')
+      .eq('key', 'admission_requests')
+      .maybeSingle();
+
+    const currentList = Array.isArray(settingRow?.value) ? settingRow.value : [];
+    const newReq = {
+      id: generateId(),
+      visitId,
+      patientId: visit?.patientId || null,
+      patientName: (visit?.patient as any)?.fullName || 'Patient',
+      mrNumber: (visit?.patient as any)?.mrNumber || '',
+      doctorId: visit?.doctorId || null,
+      reason: reason || 'Inpatient admission recommended',
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    };
+
+    await supabase.from('system_settings').upsert({
+      key: 'admission_requests',
+      value: [newReq, ...currentList],
+      updatedAt: new Date().toISOString(),
+    }, { onConflict: 'key' });
+
+    await supabaseService.logAudit('CREATE', 'ADMISSION_REQUEST', newReq.id, newReq);
+    return newReq;
   },
 
   // ─── BILLING & PATIENT ACCOUNTS ───────────────────────────────────────────
@@ -1504,6 +1611,57 @@ export const supabaseService = {
     return data || [];
   },
 
+  async getMedicines(q?: string) {
+    let query = supabase
+      .from('medicines')
+      .select('*, batches:stock_batches(*)')
+      .eq('isActive', true)
+      .order('name');
+    if (q && q.trim()) {
+      query = query.or(`name.ilike.%${q.trim()}%,genericName.ilike.%${q.trim()}%`);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return { data: data || [], total: (data || []).length };
+  },
+
+  async getPharmacyStockFlat() {
+    const { data, error } = await supabase
+      .from('medicines')
+      .select('*, batches:stock_batches(*)')
+      .eq('isActive', true)
+      .order('name');
+    if (error) throw new Error(error.message);
+
+    return (data || []).map((med: any) => {
+      const activeBatches = (med.batches || [])
+        .filter((b: any) => Number(b.quantity) > 0)
+        .sort((a: any, b: any) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
+      const primaryBatch = activeBatches[0] || (med.batches || [])[0];
+      return {
+        id: med.id,
+        medicineId: med.id,
+        name: med.name,
+        genericName: med.genericName,
+        batch: primaryBatch?.batchNumber || 'DEFAULT',
+        batchId: primaryBatch?.id,
+        stock: Number(med.totalStock ?? 0),
+        unitPrice: Number(primaryBatch?.sellPrice ?? med.unitPrice ?? 0),
+        expiry: primaryBatch?.expiryDate || new Date(Date.now() + 365 * 86400000).toISOString(),
+        lowStockThreshold: med.lowStockThreshold ?? 15,
+      };
+    });
+  },
+
+  async getPharmacyAlerts() {
+    const { data: meds } = await supabase.from('medicines').select('*').eq('isActive', true);
+    const { data: batches } = await supabase.from('stock_batches').select('*, medicine:medicines(name)').gt('quantity', 0);
+    const lowStock = (meds || []).filter((m: any) => Number(m.totalStock || 0) <= Number(m.lowStockThreshold || 15));
+    const ninetyDays = new Date(Date.now() + 90 * 86400000).toISOString();
+    const nearExpiry = (batches || []).filter((b: any) => b.expiryDate && b.expiryDate <= ninetyDays);
+    return { lowStock, nearExpiry };
+  },
+
   async getStockBatches(medicineId?: string) {
     let query = supabase.from('stock_batches').select('*, medicine:medicines(*)').gt('quantity', 0);
     if (medicineId) {
@@ -1557,9 +1715,36 @@ export const supabaseService = {
 
   async processPharmacySale(payload: {
     patientId?: string;
-    billingMode: 'DIRECT' | 'ACCOUNT';
+    patientMR?: string;
+    billingMode?: 'DIRECT' | 'ACCOUNT';
+    mode?: 'CASH_POS' | 'PATIENT_ACCOUNT' | 'DIRECT' | 'ACCOUNT';
     items: Array<{ medicineId: string; batchId?: string; quantity: number; unitPrice: number }>;
   }) {
+    const billingMode: 'DIRECT' | 'ACCOUNT' =
+      payload.billingMode === 'ACCOUNT' ||
+      payload.mode === 'PATIENT_ACCOUNT' ||
+      payload.mode === 'ACCOUNT'
+        ? 'ACCOUNT'
+        : 'DIRECT';
+
+    let patientId = payload.patientId || null;
+    if (!patientId && payload.patientMR) {
+      const { data: p } = await supabase
+        .from('patients')
+        .select('id')
+        .ilike('mrNumber', payload.patientMR.trim())
+        .maybeSingle();
+      if (p?.id) {
+        patientId = p.id;
+      } else if (billingMode === 'ACCOUNT') {
+        throw new Error(`Patient with MR Number "${payload.patientMR}" not found.`);
+      }
+    }
+
+    if (billingMode === 'ACCOUNT' && !patientId) {
+      throw new Error('Patient MR Number or ID is required to charge to patient account.');
+    }
+
     const saleNumber = `POS-${Date.now().toString().slice(-6)}`;
     const totalAmount = payload.items.reduce((sum, i) => sum + Number(i.quantity) * Number(i.unitPrice), 0);
 
@@ -1568,9 +1753,9 @@ export const supabaseService = {
       .from('pharmacy_sales')
       .insert({
         saleNumber,
-        patientId: payload.patientId || null,
+        patientId,
         totalAmount,
-        billingMode: payload.billingMode || 'DIRECT',
+        billingMode,
       })
       .select()
       .single();
@@ -1629,21 +1814,19 @@ export const supabaseService = {
     }
 
     // 3. If billingMode is ACCOUNT, post to patient account
-    if (payload.billingMode === 'ACCOUNT' && payload.patientId) {
-      const { data: acc } = await supabase.from('patient_accounts').select('id').eq('patientId', payload.patientId).maybeSingle();
-      if (acc) {
-        await supabase.from('account_items').insert({
-          patientAccountId: acc.id,
-          source: 'PHARMACY',
-          description: `Dispensary Medication Sale #${saleNumber}`,
-          quantity: 1,
-          unitPrice: totalAmount,
-          amount: totalAmount,
-          discount: 0,
-          status: 'PENDING',
-        });
-        await supabaseService.recalculateAccountBalance(acc.id);
-      }
+    if (billingMode === 'ACCOUNT' && patientId) {
+      const accountId = await supabaseService.resolveAccountId(patientId);
+      await supabase.from('account_items').insert({
+        patientAccountId: accountId,
+        source: 'PHARMACY',
+        description: `Dispensary Medication Sale #${saleNumber}`,
+        quantity: 1,
+        unitPrice: totalAmount,
+        amount: totalAmount,
+        discount: 0,
+        status: 'PENDING',
+      });
+      await supabaseService.recalculateAccountBalance(accountId);
     }
 
     return sale;
@@ -1672,7 +1855,33 @@ export const supabaseService = {
       .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
       .order('createdAt', { ascending: false });
     if (error) throw new Error(error.message);
-    return data || [];
+
+    return (data || []).map((o: any) => {
+      const items = o.items || [];
+      const testName =
+        items.length > 0
+          ? items.map((i: any) => i.testName).filter(Boolean).join(', ')
+          : o.orderNumber || 'Diagnostic Investigation';
+      const fee = items.reduce((sum: number, i: any) => sum + Number(i.price || 0), 0);
+      const resultNotes = items
+        .map((i: any) => {
+          if (i.resultValue) return `${i.testName}: ${i.resultValue}${i.notes ? ` (${i.notes})` : ''}`;
+          return i.notes || '';
+        })
+        .filter(Boolean)
+        .join('\n');
+
+      return {
+        ...o,
+        testName,
+        patientName: o.patient?.fullName || 'Unknown Patient',
+        mrNumber: o.patient?.mrNumber || 'N/A',
+        doctorName: o.doctor?.fullName || 'Attending Physician',
+        fee,
+        paidDirectly: o.billingMode === 'DIRECT',
+        resultNotes,
+      };
+    });
   },
 
   async getLabOrder(id: string) {
@@ -1682,13 +1891,199 @@ export const supabaseService = {
       .eq('id', id)
       .single();
     if (error) throw new Error(error.message);
-    return data;
+
+    const enrichedItems = (data.items || []).map((item: any) => ({
+      ...item,
+      result: item.resultValue || '',
+      resultFlag: item.flag || '',
+      labTest: {
+        id: item.testId,
+        name: item.testName,
+        price: item.price,
+        normalRange: item.normalRange,
+        unit: item.unit,
+      },
+    }));
+
+    return {
+      ...data,
+      items: enrichedItems,
+    };
+  },
+
+  async createWalkInLabOrder(payload: { patientId: string; items: Array<{ labTestId: string }>; notes?: string }) {
+    const testIds = (payload.items || []).map((i) => i.labTestId).filter(Boolean);
+    const { data: tests } = await supabase.from('lab_tests').select('*').in('id', testIds);
+    const orderNumber = `LAB-${Date.now().toString().slice(-6)}`;
+
+    const { data: order, error: oError } = await supabase
+      .from('lab_orders')
+      .insert({
+        orderNumber,
+        patientId: payload.patientId,
+        status: 'PENDING',
+        billingMode: 'DIRECT',
+      })
+      .select()
+      .single();
+    if (oError || !order) throw new Error(oError?.message || 'Failed to create lab order');
+
+    if (tests && tests.length > 0) {
+      const orderItems = tests.map((t: any) => ({
+        labOrderId: order.id,
+        testId: t.id,
+        testName: t.testName,
+        price: t.price,
+        normalRange: t.normalRange || '',
+        unit: t.unit || '',
+        notes: payload.notes || '',
+      }));
+      await supabase.from('lab_order_items').insert(orderItems);
+    }
+
+    return order;
   },
 
   async updateLabOrderStatus(id: string, status: string) {
-    const { data, error } = await supabase.from('lab_orders').update({ status }).eq('id', id).select().single();
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .update({ status, updatedAt: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
     if (error) throw new Error(error.message);
     return data;
+  },
+
+  async updateLabOrderItem(
+    orderId: string,
+    itemId: string,
+    payload: { result?: string; resultFlag?: string; notes?: string }
+  ) {
+    const { data: item, error: iError } = await supabase
+      .from('lab_order_items')
+      .update({
+        resultValue: payload.result ?? '',
+        flag: payload.resultFlag || 'NORMAL',
+        notes: payload.notes ?? '',
+      })
+      .eq('id', itemId)
+      .select()
+      .single();
+    if (iError) throw new Error(iError.message);
+
+    // Check if all items for this order have results
+    const { data: allItems } = await supabase
+      .from('lab_order_items')
+      .select('id, resultValue')
+      .eq('labOrderId', orderId);
+
+    const allCompleted = (allItems || []).length > 0 && (allItems || []).every((i: any) => Boolean(i.resultValue && String(i.resultValue).trim()));
+    await supabase
+      .from('lab_orders')
+      .update({
+        status: allCompleted ? 'COMPLETED' : 'IN_PROGRESS',
+        updatedAt: new Date().toISOString(),
+      })
+      .eq('id', orderId);
+
+    return item;
+  },
+
+  async completeLabOrderWithNotes(orderId: string, payload: { status?: string; resultNotes?: string }) {
+    if (payload.resultNotes !== undefined) {
+      const { data: items } = await supabase
+        .from('lab_order_items')
+        .select('id')
+        .eq('labOrderId', orderId);
+      if (items && items.length > 0) {
+        await supabase
+          .from('lab_order_items')
+          .update({
+            resultValue: payload.resultNotes,
+            flag: 'NORMAL',
+            notes: payload.resultNotes,
+          })
+          .eq('id', items[0].id);
+      }
+    }
+
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .update({
+        status: payload.status || 'COMPLETED',
+        updatedAt: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async billLabOrder(orderId: string, billingMode: 'DIRECT' | 'ACCOUNT') {
+    const { data: order, error: oError } = await supabase
+      .from('lab_orders')
+      .select('*, items:lab_order_items(*)')
+      .eq('id', orderId)
+      .single();
+    if (oError || !order) throw new Error(oError?.message || 'Lab order not found');
+
+    const totalFee = (order.items || []).reduce((sum: number, i: any) => sum + Number(i.price || 0), 0);
+
+    await supabase
+      .from('lab_orders')
+      .update({ billingMode, updatedAt: new Date().toISOString() })
+      .eq('id', orderId);
+
+    if (order.patientId) {
+      const accountId = await supabaseService.resolveAccountId(order.patientId);
+      await supabase.from('account_items').insert({
+        patientAccountId: accountId,
+        source: 'LAB',
+        description: `Diagnostic Lab Order #${order.orderNumber || orderId.slice(-6)}`,
+        quantity: 1,
+        unitPrice: totalFee,
+        amount: totalFee,
+        discount: 0,
+        status: billingMode === 'DIRECT' ? 'DIRECTLY_PAID' : 'PENDING',
+      });
+
+      if (billingMode === 'DIRECT' && totalFee > 0) {
+        await supabase.from('payments').insert({
+          patientAccountId: accountId,
+          amount: totalFee,
+          paymentMethod: 'CASH',
+          receiptNumber: `LAB-${Date.now().toString().slice(-6)}`,
+          referenceNote: `Direct Lab POS #${order.orderNumber || orderId.slice(-6)}`,
+        });
+      }
+
+      await supabaseService.recalculateAccountBalance(accountId);
+    }
+
+    return { success: true, billingMode, amount: totalFee };
+  },
+
+  async getThermalReceipt(paymentId: string) {
+    const { data: payment, error } = await supabase
+      .from('payments')
+      .select('*, account:patient_accounts(*, patient:patients(*))')
+      .eq('id', paymentId)
+      .single();
+    if (error || !payment) throw new Error(error?.message || 'Receipt not found');
+
+    return {
+      receiptNumber: payment.receiptNumber,
+      paymentDate: payment.createdAt,
+      patientMrNumber: payment.account?.patient?.mrNumber || 'N/A',
+      patientName: payment.account?.patient?.fullName || 'Hospital Patient',
+      paymentMethod: payment.paymentMethod,
+      amount: Number(payment.amount || 0),
+      accountBalance: Number(payment.account?.balance ?? 0),
+      cashierName: payment.receivedBy || undefined,
+    };
   },
 
   async saveLabResults(orderId: string, results: Array<{ id: string; resultValue: string; flag?: string; notes?: string }>) {

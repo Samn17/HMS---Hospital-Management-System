@@ -163,6 +163,7 @@ export default function PharmacyDashboardPage() {
       );
       setCart([]);
       setPatientMR('');
+      await mutateStock();
     } catch (err: any) {
       setDispenseError(err.response?.data?.message || 'Failed to process pharmacy sale.');
     } finally {
