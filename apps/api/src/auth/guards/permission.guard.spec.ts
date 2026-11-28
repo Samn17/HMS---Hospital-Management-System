@@ -1,7 +1,7 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
-import { RoleName, UserStatus } from '@hms/shared';
+import { RoleName } from '@hms/shared';
 
 describe('PermissionGuard', () => {
   let guard: PermissionGuard;

@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsArray, IsNotEmpty, IsInt, Min, ValidateNested, IsNumber } from 'class-validator';
+import { IsString, IsOptional, IsArray, IsNotEmpty, IsInt, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateVisitDto {

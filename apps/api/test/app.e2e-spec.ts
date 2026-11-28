@@ -12,7 +12,6 @@ import Decimal from 'decimal.js';
 
 describe('HMS API E2E Integration Tests', () => {
   let app: INestApplication;
-  let prisma: PrismaService;
   let jwtService: JwtService;
 
   let receptionToken: string;
@@ -369,5 +368,25 @@ describe('HMS API E2E Integration Tests', () => {
       .expect(403);
 
     expect(res.body.statusCode).toBe(403);
+  });
+
+  // 8. GET /api/v1/appointments/my-today as Doctor 1 → 200 with appointments
+  it('8. GET /api/v1/appointments/my-today as Doctor 1 → 200', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/appointments/my-today')
+      .set('Authorization', `Bearer ${doctor1Token}`)
+      .expect(200);
+
+    expect(Array.isArray(res.body)).toBe(true);
+  });
+
+  // 9. GET /api/v1/appointments/my-today as Doctor 2 → 200
+  it('9. GET /api/v1/appointments/my-today as Doctor 2 → 200', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/appointments/my-today')
+      .set('Authorization', `Bearer ${doctor2Token}`)
+      .expect(200);
+
+    expect(Array.isArray(res.body)).toBe(true);
   });
 });

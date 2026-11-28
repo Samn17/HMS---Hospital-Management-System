@@ -6,8 +6,6 @@ import { AuditService } from '../audit/audit.service';
 
 describe('PatientsService', () => {
   let service: PatientsService;
-  let prisma: PrismaService;
-  let auditService: AuditService;
 
   const mockPrismaService = {
     patient: {
@@ -47,8 +45,6 @@ describe('PatientsService', () => {
     }).compile();
 
     service = module.get<PatientsService>(PatientsService);
-    prisma = module.get<PrismaService>(PrismaService);
-    auditService = module.get<AuditService>(AuditService);
     jest.clearAllMocks();
   });
 

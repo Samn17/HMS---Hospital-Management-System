@@ -3,7 +3,6 @@ import { AdmissionsService } from './admissions.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { RentMode } from '@hms/shared';
-import Decimal from 'decimal.js';
 
 describe('AdmissionsService - Room Rent Calculations', () => {
   let service: AdmissionsService;

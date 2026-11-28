@@ -2,13 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AppointmentsService } from './appointments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { Prisma } from '@prisma/client';
 import Decimal from 'decimal.js';
 
 describe('AppointmentsService', () => {
   let service: AppointmentsService;
-  let prisma: PrismaService;
-  let auditService: AuditService;
 
   const mockPrismaService = {
     patient: {
@@ -54,8 +51,6 @@ describe('AppointmentsService', () => {
     }).compile();
 
     service = module.get<AppointmentsService>(AppointmentsService);
-    prisma = module.get<PrismaService>(PrismaService);
-    auditService = module.get<AuditService>(AuditService);
     jest.clearAllMocks();
   });
 
