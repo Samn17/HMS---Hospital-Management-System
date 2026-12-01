@@ -85,10 +85,20 @@ export default function LoginPage() {
   const activePortalLabel = PORTAL_ROLES.find((r) => r.id === selectedPortal)?.label || 'Staff';
 
   return (
-    <div className="min-h-screen bg-white flex flex-col items-center justify-center p-4">
-      <div className="w-full max-w-[460px] space-y-4">
+    <div
+      className="min-h-screen relative overflow-hidden bg-gradient-to-br from-slate-900 via-teal-950 to-emerald-950 flex flex-col items-center justify-center p-4"
+      style={{
+        backgroundImage:
+          'radial-gradient(rgba(45, 212, 191, 0.14) 1px, transparent 1px), linear-gradient(to bottom right, #0f172a, #042f2e, #022c22)',
+        backgroundSize: '24px 24px, 100% 100%',
+      }}
+    >
+      <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-teal-500/20 blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-emerald-500/20 blur-3xl pointer-events-none" />
+
+      <div className="relative z-10 w-full max-w-[460px] space-y-4">
         {/* Main Elevated Card */}
-        <div className="bg-white rounded-3xl shadow-xl shadow-gray-200/70 border border-gray-200 overflow-hidden">
+        <div className="bg-white rounded-3xl shadow-2xl shadow-black/40 border border-white/20 overflow-hidden">
           {/* Gradient Brand Banner */}
           <div className="bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 px-7 py-6 text-white">
             <div className="flex items-center gap-3.5">
@@ -209,8 +219,8 @@ export default function LoginPage() {
         </div>
 
         {/* Security Footer */}
-        <div className="flex items-center justify-center gap-2 text-xs text-gray-500">
-          <ShieldCheck className="w-4 h-4 text-teal-700" />
+        <div className="flex items-center justify-center gap-2 text-xs text-teal-200/80">
+          <ShieldCheck className="w-4 h-4 text-teal-400" />
           <span>Role-Based Access Control • Authorized Medical Staff Only</span>
         </div>
       </div>
