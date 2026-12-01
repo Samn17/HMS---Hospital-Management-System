@@ -20,6 +20,7 @@ import {
   FlaskConical,
   Pill,
   ClipboardList,
+  ArrowRight,
 } from 'lucide-react';
 
 const loginSchema = z.object({
@@ -84,107 +85,142 @@ export default function LoginPage() {
   const activePortalLabel = PORTAL_ROLES.find((r) => r.id === selectedPortal)?.label || 'Staff';
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-lg border border-gray-200 border-t-4 border-t-teal-700 p-7 sm:p-8 space-y-6">
-        {/* Header */}
-        <div className="flex items-center gap-3.5 pb-4 border-b border-gray-100">
-          <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
-            <Building2 className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-gray-900 tracking-tight">Hospital Management System</h1>
-            <p className="text-xs text-gray-500">Sign in to {activePortalLabel} Portal</p>
-          </div>
-        </div>
+    <div className="min-h-screen relative overflow-hidden bg-gradient-to-br from-slate-50 via-teal-50/50 to-emerald-50/40 flex flex-col items-center justify-center p-4">
+      {/* Subtle Ambient Background Accents */}
+      <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-teal-400/15 blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-emerald-400/15 blur-3xl pointer-events-none" />
 
-        {/* Department / Portal Selector */}
-        <div>
-          <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-2">
-            Hospital Portals
-          </p>
-          <div className="grid grid-cols-5 gap-1.5">
-            {PORTAL_ROLES.map((portal) => {
-              const Icon = portal.icon;
-              const isSelected = selectedPortal === portal.id;
-              return (
-                <button
-                  key={portal.id}
-                  type="button"
-                  onClick={() => setSelectedPortal(portal.id)}
-                  className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border text-[11px] font-semibold transition-all ${
-                    isSelected
-                      ? 'bg-teal-50 border-teal-600 text-teal-800 shadow-xs'
-                      : 'bg-gray-50/70 border-gray-200 text-gray-600 hover:bg-gray-100'
-                  }`}
+      <div className="relative z-10 w-full max-w-[460px] space-y-4">
+        {/* Main Elevated Card */}
+        <div className="bg-white/95 backdrop-blur-md rounded-3xl shadow-xl shadow-teal-950/10 border border-teal-100/80 overflow-hidden">
+          {/* Gradient Brand Banner */}
+          <div className="bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 px-7 py-6 text-white">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-sm border border-white/25 flex items-center justify-center shadow-inner shrink-0">
+                  <Building2 className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <h1 className="text-lg font-extrabold tracking-tight leading-tight">
+                    Hospital Management System
+                  </h1>
+                  <p className="text-xs text-teal-100/90 mt-0.5">
+                    Clinical &amp; Administrative Operations
+                  </p>
+                </div>
+              </div>
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-white/15 border border-white/25 text-white">
+                HMS Pro
+              </span>
+            </div>
+          </div>
+
+          {/* Card Body */}
+          <div className="p-7 space-y-6">
+            {/* Department / Portal Selector */}
+            <div>
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                  Select Portal
+                </span>
+                <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-100">
+                  {activePortalLabel} Access
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {PORTAL_ROLES.map((portal) => {
+                  const Icon = portal.icon;
+                  const isSelected = selectedPortal === portal.id;
+                  return (
+                    <button
+                      key={portal.id}
+                      type="button"
+                      onClick={() => setSelectedPortal(portal.id)}
+                      className={`group flex flex-col items-center justify-center gap-1.5 py-2.5 px-1 rounded-2xl border text-[11px] font-semibold transition-all duration-150 ${
+                        isSelected
+                          ? 'bg-teal-50 border-teal-600 text-teal-900 ring-2 ring-teal-600/15 shadow-xs -translate-y-0.5'
+                          : 'bg-slate-50/70 border-gray-200 text-gray-600 hover:bg-white hover:border-teal-300 hover:text-teal-800'
+                      }`}
+                    >
+                      <div
+                        className={`w-7 h-7 rounded-xl flex items-center justify-center transition-colors ${
+                          isSelected
+                            ? 'bg-teal-700 text-white shadow-xs'
+                            : 'bg-white text-gray-500 border border-gray-200 group-hover:text-teal-700'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </div>
+                      <span>{portal.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {errorMessage && (
+              <Alert
+                type="error"
+                message={errorMessage}
+                dismissible
+                onDismiss={() => setErrorMessage(null)}
+              />
+            )}
+
+            {/* Login Form */}
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+              <Input
+                label="Username"
+                placeholder="Enter your staff username"
+                leftIcon={<User className="w-4 h-4" />}
+                autoComplete="username"
+                required
+                autoFocus
+                error={errors.username?.message}
+                {...register('username')}
+              />
+
+              <Input
+                label="Password"
+                type={showPassword ? 'text' : 'password'}
+                placeholder="••••••••••••"
+                leftIcon={<Lock className="w-4 h-4" />}
+                autoComplete="current-password"
+                required
+                error={errors.password?.message}
+                rightIcon={
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="text-gray-400 hover:text-gray-600 focus:outline-none"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                }
+                {...register('password')}
+              />
+
+              <div className="pt-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full shadow-md shadow-teal-700/20"
+                  isLoading={isLoading}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
-                  <Icon className={`w-4 h-4 ${isSelected ? 'text-teal-700' : 'text-gray-400'}`} />
-                  <span>{portal.label}</span>
-                </button>
-              );
-            })}
+                  Sign In to {activePortalLabel}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
 
-        {errorMessage && (
-          <Alert
-            type="error"
-            message={errorMessage}
-            dismissible
-            onDismiss={() => setErrorMessage(null)}
-          />
-        )}
-
-        {/* Login Form */}
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          <Input
-            label="Username"
-            placeholder="Enter your username"
-            leftIcon={<User className="w-4 h-4" />}
-            autoComplete="username"
-            required
-            autoFocus
-            error={errors.username?.message}
-            {...register('username')}
-          />
-
-          <Input
-            label="Password"
-            type={showPassword ? 'text' : 'password'}
-            placeholder="••••••••••••"
-            leftIcon={<Lock className="w-4 h-4" />}
-            autoComplete="current-password"
-            required
-            error={errors.password?.message}
-            rightIcon={
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="text-gray-400 hover:text-gray-600 focus:outline-none"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            }
-            {...register('password')}
-          />
-
-          <div className="pt-1">
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              className="w-full"
-              isLoading={isLoading}
-            >
-              Sign In
-            </Button>
-          </div>
-        </form>
-
-        {/* Footer */}
-        <div className="pt-3 border-t border-gray-100 flex items-center justify-center gap-2 text-[11px] text-gray-400">
-          <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
-          <span>Role-Based Access Control • Authorized Staff Only</span>
+        {/* Security Footer */}
+        <div className="flex items-center justify-center gap-2 text-xs text-gray-500">
+          <ShieldCheck className="w-4 h-4 text-teal-700" />
+          <span>Role-Based Access Control • Authorized Medical Staff Only</span>
         </div>
       </div>
     </div>
