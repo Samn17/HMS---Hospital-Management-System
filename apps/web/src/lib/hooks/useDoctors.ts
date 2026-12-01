@@ -4,8 +4,9 @@ import { Doctor } from '@/types';
 
 const fetcher = (url: string) => api.get(url).then((res) => res.data);
 
-export function useDoctors() {
-  const { data, error, isLoading, mutate } = useSWR<Doctor[]>('/doctors', fetcher);
+export function useDoctors(includeInactive = false) {
+  const url = includeInactive ? '/doctors?includeInactive=true' : '/doctors';
+  const { data, error, isLoading, mutate } = useSWR<Doctor[]>(url, fetcher);
 
   return {
     doctors: data || [],

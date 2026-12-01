@@ -44,7 +44,8 @@ class SupabaseApiAdapter {
 
       // 2. Doctors
       if (path === '/doctors') {
-        const data = await supabaseService.getDoctors();
+        const includeInactive = queryParams.get('includeInactive') === 'true';
+        const data = await supabaseService.getDoctors(includeInactive);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
       if (path.startsWith('/doctors/')) {

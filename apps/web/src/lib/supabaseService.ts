@@ -232,10 +232,121 @@ export const supabaseService = {
   },
 
   // ─── DOCTORS ───────────────────────────────────────────────────────────────
-  async getDoctors() {
-    const { data, error } = await supabase.from('doctors').select('*').eq('isActive', true).order('fullName');
+  async syncDoctorForUser(user: any, extra?: { specialization?: string; consultationFee?: number; phone?: string; availableDays?: string[] }) {
+    if (!user?.id || user.role !== 'DOCTOR') return null;
+
+    // 1. Check by userId first
+    const { data: existingByUser } = await supabase
+      .from('doctors')
+      .select('*')
+      .eq('userId', user.id)
+      .maybeSingle();
+
+    if (existingByUser) {
+      const { data: updated } = await supabase
+        .from('doctors')
+        .update({
+          fullName: user.fullName,
+          email: user.email || existingByUser.email,
+          phone: extra?.phone !== undefined ? extra.phone : existingByUser.phone,
+          isActive: user.isActive ?? true,
+          updatedAt: new Date().toISOString(),
+        })
+        .eq('id', existingByUser.id)
+        .select()
+        .single();
+      return updated || existingByUser;
+    }
+
+    // 2. Check for an unlinked legacy doctor with matching email or fullName
+    const { data: unlinked } = await supabase.from('doctors').select('*').is('userId', null);
+    const match = (unlinked || []).find(
+      (d: any) =>
+        (user.email && d.email && d.email.toLowerCase() === user.email.toLowerCase()) ||
+        (user.fullName && d.fullName && d.fullName.trim().toLowerCase() === user.fullName.trim().toLowerCase())
+    );
+
+    if (match) {
+      const { data: linked } = await supabase
+        .from('doctors')
+        .update({
+          userId: user.id,
+          fullName: user.fullName,
+          email: user.email || match.email,
+          isActive: user.isActive ?? true,
+          updatedAt: new Date().toISOString(),
+        })
+        .eq('id', match.id)
+        .select()
+        .single();
+      return linked || match;
+    }
+
+    // 3. Create linked doctor profile
+    const { data: created, error } = await supabase
+      .from('doctors')
+      .insert({
+        userId: user.id,
+        fullName: user.fullName,
+        email: user.email || null,
+        phone: extra?.phone || null,
+        specialization: extra?.specialization || '',
+        consultationFee: Number(extra?.consultationFee ?? 0),
+        availableDays: extra?.availableDays || [],
+        isActive: user.isActive ?? true,
+      })
+      .select()
+      .single();
+
     if (error) throw new Error(error.message);
-    return data || [];
+    return created;
+  },
+
+  async getDoctors(includeInactive = false) {
+    const [{ data: doctorUsers }, { data: existingDocs, error }] = await Promise.all([
+      supabase.from('users').select('*').eq('role', 'DOCTOR'),
+      supabase.from('doctors').select('*').order('fullName'),
+    ]);
+    if (error) throw new Error(error.message);
+
+    const docsList = existingDocs || [];
+    const usersList = doctorUsers || [];
+
+    // Reconcile any DOCTOR user missing a linked doctor row
+    for (const u of usersList) {
+      const hasLinked = docsList.some((d: any) => d.userId === u.id);
+      if (!hasLinked) {
+        const synced = await supabaseService.syncDoctorForUser(u);
+        if (synced) {
+          const idx = docsList.findIndex((d: any) => d.id === synced.id);
+          if (idx >= 0) docsList[idx] = synced;
+          else docsList.push(synced);
+        }
+      }
+    }
+
+    const userMap = new Map(usersList.map((u: any) => [u.id, u]));
+
+    return docsList
+      .map((d: any) => {
+        const u = d.userId ? userMap.get(d.userId) : null;
+        const effectiveActive = u ? Boolean(u.isActive && d.isActive) : Boolean(d.isActive);
+        const hasSpecialty = Boolean(d.specialization && String(d.specialization).trim());
+        const hasFee = Number(d.consultationFee || 0) > 0;
+        const hasDays = Array.isArray(d.availableDays) && d.availableDays.length > 0;
+        return {
+          ...d,
+          isActive: effectiveActive,
+          username: u?.username || null,
+          userRole: u?.role || null,
+          isProfileComplete: hasSpecialty && hasFee && hasDays,
+        };
+      })
+      .filter((d: any) => {
+        if (!includeInactive) return d.isActive;
+        return d.userId ? Boolean(userMap.get(d.userId)) : d.isActive;
+      })
+      .sort((a: any, b: any) => String(a.fullName || '').localeCompare(String(b.fullName || '')));
   },
 
   async getDoctor(id: string) {
@@ -245,24 +356,60 @@ export const supabaseService = {
   },
 
   async createDoctor(payload: any) {
-    const docData = {
-      ...payload,
-      specialization: payload.specialization || payload.specialty || 'General Physician',
-    };
-    delete docData.specialty;
-    const { data, error } = await supabase.from('doctors').insert(docData).select().single();
-    if (error) throw new Error(error.message);
-    return data;
+    if (!payload.userId) {
+      throw new Error('Select an existing DOCTOR staff user. New doctors must be created in Staff & Users first.');
+    }
+
+    const { data: user, error: uErr } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', payload.userId)
+      .single();
+    if (uErr || !user) throw new Error('Selected staff user not found.');
+    if (user.role !== 'DOCTOR') throw new Error('Selected staff user does not have the DOCTOR role.');
+
+    const synced = await supabaseService.syncDoctorForUser(user);
+    if (!synced) throw new Error('Could not resolve doctor profile for this user.');
+
+    return supabaseService.updateDoctor(synced.id, {
+      fullName: payload.fullName || user.fullName,
+      specialization: payload.specialization || payload.specialty || '',
+      consultationFee: Number(payload.consultationFee ?? 0),
+      phone: payload.phone,
+      email: payload.email || user.email,
+      availableDays: payload.availableDays || [],
+      isActive: user.isActive,
+    });
   },
 
   async updateDoctor(id: string, payload: any) {
-    const docData = { ...payload };
-    if (docData.specialty) {
-      docData.specialization = docData.specialty;
-      delete docData.specialty;
+    const { data: existing } = await supabase.from('doctors').select('*').eq('id', id).single();
+    const docData: Record<string, any> = {
+      updatedAt: new Date().toISOString(),
+    };
+    if (payload.fullName !== undefined) docData.fullName = String(payload.fullName).trim();
+    if (payload.specialization !== undefined || payload.specialty !== undefined) {
+      docData.specialization = String(payload.specialization ?? payload.specialty ?? '').trim();
     }
+    if (payload.consultationFee !== undefined) docData.consultationFee = Number(payload.consultationFee);
+    if (payload.phone !== undefined) docData.phone = payload.phone || null;
+    if (payload.email !== undefined) docData.email = payload.email || null;
+    if (payload.availableDays !== undefined) docData.availableDays = payload.availableDays;
+    if (payload.isActive !== undefined) docData.isActive = Boolean(payload.isActive);
+
     const { data, error } = await supabase.from('doctors').update(docData).eq('id', id).select().single();
     if (error) throw new Error(error.message);
+
+    // Keep linked staff user synchronized
+    if (existing?.userId) {
+      const userPatch: Record<string, any> = { updatedAt: new Date().toISOString() };
+      if (docData.fullName !== undefined) userPatch.fullName = docData.fullName;
+      if (docData.email !== undefined) userPatch.email = docData.email;
+      if (docData.isActive !== undefined) userPatch.isActive = docData.isActive;
+      await supabase.from('users').update(userPatch).eq('id', existing.userId);
+    }
+
+    await supabaseService.logAudit('UPDATE', 'DOCTOR', id, docData);
     return data;
   },
 
@@ -2779,20 +2926,45 @@ export const supabaseService = {
       .insert({
         username: payload.username.trim().toLowerCase(),
         password_hash: payload.password || 'Staff@HMS#2024',
-        fullName: payload.fullName,
-        email: payload.email || `${payload.username}@hms.local`,
+        fullName: payload.fullName.trim(),
+        email: payload.email?.trim() || `${payload.username.trim().toLowerCase()}@hms.local`,
         role: payload.role || 'RECEPTION',
         isActive: true,
       })
       .select()
       .single();
     if (error) throw new Error(error.message);
+
+    // Automatically create/link Doctor profile if role is DOCTOR
+    if (data.role === 'DOCTOR') {
+      await supabaseService.syncDoctorForUser(data);
+    }
+
+    await supabaseService.logAudit('CREATE', 'USER', data.id, { username: data.username, role: data.role });
     return data;
   },
 
   async updateUser(id: string, payload: any) {
-    const { data, error } = await supabase.from('users').update(payload).eq('id', id).select().single();
+    const { data: oldUser } = await supabase.from('users').select('*').eq('id', id).maybeSingle();
+    const updatePatch: Record<string, any> = {
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    };
+    const { data, error } = await supabase.from('users').update(updatePatch).eq('id', id).select().single();
     if (error) throw new Error(error.message);
+
+    // Synchronize linked Doctor profile
+    if (data.role === 'DOCTOR') {
+      await supabaseService.syncDoctorForUser(data);
+    } else if (oldUser?.role === 'DOCTOR' && data.role !== 'DOCTOR') {
+      // Role changed away from DOCTOR: deactivate from active roster without deleting historical records
+      await supabase
+        .from('doctors')
+        .update({ isActive: false, updatedAt: new Date().toISOString() })
+        .eq('userId', id);
+    }
+
+    await supabaseService.logAudit('UPDATE', 'USER', id, updatePatch);
     return data;
   },
 

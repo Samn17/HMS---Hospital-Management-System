@@ -19,6 +19,9 @@ export interface Doctor {
   phone?: string;
   email?: string;
   availableDays?: string[];
+  isActive?: boolean;
+  username?: string | null;
+  isProfileComplete?: boolean;
   user?: User;
 }
 

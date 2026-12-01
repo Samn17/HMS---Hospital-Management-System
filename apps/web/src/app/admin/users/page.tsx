@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { User, Role } from '@/types';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
+import { Card, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { Badge } from '@/components/ui/Badge';
@@ -13,26 +13,20 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Alert } from '@/components/ui/Alert';
 import { TableSkeleton } from '@/components/ui/Skeleton';
-import { UserPlus, Shield, CheckCircle, XCircle } from 'lucide-react';
+import { UserPlus, CheckCircle, XCircle, Edit2 } from 'lucide-react';
 
 const fetcher = (url: string) => api.get(url).then((res) => res.data);
 
 export default function UsersManagementPage() {
-  const { data: users, error, isLoading, mutate } = useSWR<User[]>('/users', fetcher, {
-    fallbackData: [
-      { id: '1', username: 'admin', fullName: 'Dr. Tariq Mahmood (Admin)', email: 'admin@hms.local', role: 'ADMIN', isActive: true },
-      { id: '2', username: 'reception', fullName: 'Fatima Noor (Reception Desk)', email: 'reception@hms.local', role: 'RECEPTION', isActive: true },
-      { id: '3', username: 'doctor', fullName: 'Dr. Sarah Khan (Cardiologist)', email: 'sarah.khan@hms.local', role: 'DOCTOR', isActive: true },
-      { id: '4', username: 'lab', fullName: 'Kamran Ali (Pathologist)', email: 'lab@hms.local', role: 'LAB', isActive: true },
-      { id: '5', username: 'pharmacy', fullName: 'Zainab Bibi (Pharmacist)', email: 'pharmacy@hms.local', role: 'PHARMACY', isActive: true },
-    ],
-  });
+  const { data: users, isLoading, mutate } = useSWR<User[]>('/users', fetcher);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // New user form state
+  // Create / Edit user form state
   const [formData, setFormData] = useState({
     username: '',
     fullName: '',
@@ -41,18 +35,56 @@ export default function UsersManagementPage() {
     password: '',
   });
 
-  const handleCreateUser = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingUser(null);
+    setFormError(null);
+    setFormData({ username: '', fullName: '', email: '', role: 'RECEPTION', password: '' });
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (u: User) => {
+    setEditingUser(u);
+    setFormError(null);
+    setFormData({
+      username: u.username,
+      fullName: u.fullName,
+      email: u.email || '',
+      role: u.role,
+      password: '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
     setFormError(null);
+    setSuccessMsg(null);
 
     try {
-      await api.post('/users', formData);
+      if (editingUser) {
+        await api.patch(`/users/${editingUser.id}`, {
+          fullName: formData.fullName.trim(),
+          email: formData.email.trim() || undefined,
+          role: formData.role,
+        });
+        setSuccessMsg(
+          formData.role === 'DOCTOR'
+            ? `Updated "${formData.fullName}" and synchronized with Doctors & Consultation Fees.`
+            : `Updated staff account "${formData.fullName}".`
+        );
+      } else {
+        await api.post('/users', formData);
+        setSuccessMsg(
+          formData.role === 'DOCTOR'
+            ? `Created "${formData.fullName}" and automatically added them to Doctors & Consultation Fees.`
+            : `Created staff account "${formData.fullName}".`
+        );
+      }
       await mutate();
       setIsModalOpen(false);
-      setFormData({ username: '', fullName: '', email: '', role: 'RECEPTION', password: '' });
     } catch (err: any) {
-      setFormError(err.response?.data?.message || 'Failed to create user. Ensure username is unique.');
+      setFormError(err.response?.data?.message || 'Failed to save user. Ensure username is unique.');
     } finally {
       setIsSubmitting(false);
     }
@@ -61,7 +93,7 @@ export default function UsersManagementPage() {
   const handleToggleStatus = async (user: User) => {
     try {
       await api.patch(`/users/${user.id}`, { isActive: !user.isActive });
-      mutate();
+      await mutate();
     } catch (err: any) {
       alert(err.response?.data?.message || 'Unable to update user status.');
     }
@@ -74,18 +106,17 @@ export default function UsersManagementPage() {
         <div>
           <h2 className="text-xl font-bold text-gray-900 tracking-tight">Staff & User Management</h2>
           <p className="text-xs text-gray-500 mt-1">
-            Provision staff accounts, enforce role-based access control, and manage active directory status.
+            Primary directory for all staff and doctor accounts. Users assigned the DOCTOR role automatically sync to Doctors & Consultation Fees.
           </p>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          leftIcon={<UserPlus className="w-4 h-4" />}
-          onClick={() => setIsModalOpen(true)}
-        >
+        <Button variant="primary" size="sm" leftIcon={<UserPlus className="w-4 h-4" />} onClick={openCreateModal}>
           Add Staff Member
         </Button>
       </div>
+
+      {successMsg && (
+        <Alert type="success" message={successMsg} dismissible onDismiss={() => setSuccessMsg(null)} />
+      )}
 
       {/* Users Table */}
       <Card>
@@ -94,9 +125,7 @@ export default function UsersManagementPage() {
             <CardTitle>System Accounts</CardTitle>
             <CardDescription>All registered staff across 5 portals</CardDescription>
           </div>
-          <span className="text-xs font-semibold text-gray-500">
-            {users?.length || 0} Registered Users
-          </span>
+          <span className="text-xs font-semibold text-gray-500">{users?.length || 0} Registered Users</span>
         </CardHeader>
 
         {isLoading ? (
@@ -120,9 +149,7 @@ export default function UsersManagementPage() {
                     <div className="text-xs text-gray-400">{u.email || 'No email configured'}</div>
                   </TableCell>
                   <TableCell>
-                    <span className="font-mono text-xs bg-gray-100 px-2 py-1 rounded text-gray-700">
-                      {u.username}
-                    </span>
+                    <span className="font-mono text-xs bg-gray-100 px-2 py-1 rounded text-gray-700">{u.username}</span>
                   </TableCell>
                   <TableCell>
                     <Badge
@@ -159,13 +186,14 @@ export default function UsersManagementPage() {
                     </span>
                   </TableCell>
                   <TableCell align="right">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handleToggleStatus(u)}
-                    >
-                      {u.isActive ? 'Deactivate' : 'Activate'}
-                    </Button>
+                    <div className="flex items-center justify-end gap-2">
+                      <Button size="sm" variant="outline" leftIcon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => openEditModal(u)}>
+                        Edit
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => handleToggleStatus(u)}>
+                        {u.isActive ? 'Deactivate' : 'Activate'}
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -174,14 +202,18 @@ export default function UsersManagementPage() {
         )}
       </Card>
 
-      {/* Modal: Create Staff User */}
+      {/* Modal: Create / Edit Staff User */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Add New Staff Member"
-        description="Create credentials and assign one of the 5 hospital role portals."
+        title={editingUser ? `Edit Staff Member: ${editingUser.fullName}` : 'Add New Staff Member'}
+        description={
+          editingUser
+            ? 'Update name, email, or assigned role. Changes to DOCTOR accounts sync automatically.'
+            : 'Create credentials and assign one of the 5 hospital role portals.'
+        }
       >
-        <form onSubmit={handleCreateUser} className="space-y-4">
+        <form onSubmit={handleSaveUser} className="space-y-4">
           {formError && <Alert type="error" message={formError} />}
 
           <Input
@@ -197,6 +229,7 @@ export default function UsersManagementPage() {
               label="Username"
               placeholder="e.g. ayesha.ahmed"
               required
+              disabled={Boolean(editingUser)}
               value={formData.username}
               onChange={(e) => setFormData({ ...formData, username: e.target.value })}
             />
@@ -215,6 +248,12 @@ export default function UsersManagementPage() {
             </Select>
           </div>
 
+          {formData.role === 'DOCTOR' && (
+            <div className="p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-900">
+              A linked doctor profile will automatically appear in <strong>Doctors & Consultation Fees</strong> where you can configure specialty, schedule, and fee.
+            </div>
+          )}
+
           <Input
             label="Email Address (Optional)"
             type="email"
@@ -223,30 +262,24 @@ export default function UsersManagementPage() {
             onChange={(e) => setFormData({ ...formData, email: e.target.value })}
           />
 
-          <Input
-            label="Initial Password"
-            type="password"
-            placeholder="••••••••••••"
-            required
-            value={formData.password}
-            onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-            hint="Minimum 8 characters with at least one letter and number"
-          />
+          {!editingUser && (
+            <Input
+              label="Initial Password"
+              type="password"
+              placeholder="••••••••••••"
+              required
+              value={formData.password}
+              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+              hint="Minimum 8 characters with at least one letter and number"
+            />
+          )}
 
           <div className="pt-4 flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsModalOpen(false)}
-            >
+            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)}>
               Cancel
             </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              isLoading={isSubmitting}
-            >
-              Save Staff User
+            <Button type="submit" variant="primary" isLoading={isSubmitting}>
+              {editingUser ? 'Save Changes' : 'Save Staff User'}
             </Button>
           </div>
         </form>
