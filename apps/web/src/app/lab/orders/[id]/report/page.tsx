@@ -5,6 +5,15 @@ import { useParams } from 'next/navigation';
 import { useLabOrder } from '@/lib/hooks/useLab';
 import { formatDate, formatDateTime } from '@/lib/utils';
 
+function calculateAge(dob?: string): string {
+  if (!dob) return 'N/A';
+  const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return 'N/A';
+  const diff = Date.now() - birth.getTime();
+  const age = Math.floor(diff / (365.25 * 24 * 60 * 60 * 1000));
+  return `${age} yrs`;
+}
+
 export default function LabReportPrintPage() {
   const params = useParams();
   const orderId = params.id as string;
@@ -20,28 +29,29 @@ export default function LabReportPrintPage() {
   if (!order) return <div className="p-8 text-center">Order not found.</div>;
 
   const patient = order.patient;
-  const settings = { hospitalName: 'HMS Hospital', hospitalPhone: '', hospitalAddress: '' };
+  const settings = order.hospitalProfile || {
+    hospitalName: 'City Hospital Management System',
+    phone: '042-111-222-333',
+    address: 'Main Healthcare Boulevard',
+  };
 
   return (
     <div className="bg-white min-h-screen p-10 max-w-4xl mx-auto text-black print:p-6">
-      {/* Print Hide nav */}
       <style>{`@media print { body > *:not(.print-root) { display: none; } }`}</style>
 
       {/* Header */}
       <div className="flex items-start justify-between border-b-2 border-teal-800 pb-5 mb-5">
         <div>
           <h1 className="text-2xl font-black text-teal-900 tracking-tight">{settings.hospitalName}</h1>
-          {settings.hospitalAddress && (
-            <p className="text-xs text-gray-600 mt-0.5">{settings.hospitalAddress}</p>
-          )}
-          {settings.hospitalPhone && (
-            <p className="text-xs text-gray-600">Tel: {settings.hospitalPhone}</p>
-          )}
+          {settings.address && <p className="text-xs text-gray-600 mt-0.5">{settings.address}</p>}
+          {settings.phone && <p className="text-xs text-gray-600">Tel: {settings.phone}</p>}
         </div>
         <div className="text-right">
-          <div className="text-sm font-bold text-gray-900">Laboratory Report</div>
-          <div className="text-xs text-gray-600 mt-0.5">Report No: {orderId.slice(-8).toUpperCase()}</div>
-          <div className="text-xs text-gray-600">Date: {formatDateTime(order.createdAt)}</div>
+          <div className="text-sm font-bold text-gray-900 uppercase tracking-wider">Diagnostic Laboratory Report</div>
+          <div className="text-xs text-gray-600 mt-0.5">
+            Order No: <span className="font-mono font-bold">{order.orderNumber || orderId.slice(-8).toUpperCase()}</span>
+          </div>
+          <div className="text-xs text-gray-600">Order Date: {formatDateTime(order.createdAt)}</div>
         </div>
       </div>
 
@@ -56,21 +66,23 @@ export default function LabReportPrintPage() {
           <div className="font-mono font-bold text-teal-800">{patient?.mrNumber}</div>
         </div>
         <div>
-          <div className="text-gray-500 font-medium mb-0.5">Contact</div>
-          <div className="text-gray-700">{patient?.phone}</div>
+          <div className="text-gray-500 font-medium mb-0.5">Age / Gender</div>
+          <div className="text-gray-800 font-semibold">
+            {calculateAge(patient?.dob)} / {patient?.gender || 'N/A'}
+          </div>
         </div>
-        {order.visit && (
-          <>
-            <div>
-              <div className="text-gray-500 font-medium mb-0.5">Referring Physician</div>
-              <div className="font-semibold text-gray-800">{order.visit?.appointment?.doctor?.fullName || 'N/A'}</div>
-            </div>
-            <div>
-              <div className="text-gray-500 font-medium mb-0.5">Specimen Date</div>
-              <div className="text-gray-700">{formatDate(order.createdAt)}</div>
-            </div>
-          </>
-        )}
+        <div>
+          <div className="text-gray-500 font-medium mb-0.5">Referring Physician</div>
+          <div className="font-semibold text-gray-800">{order.doctor?.fullName || 'Walk-in / Self'}</div>
+        </div>
+        <div>
+          <div className="text-gray-500 font-medium mb-0.5">Specimen Type</div>
+          <div className="text-gray-700">{order.specimenType || 'Blood / Serum'}</div>
+        </div>
+        <div>
+          <div className="text-gray-500 font-medium mb-0.5">Sample Collected</div>
+          <div className="text-gray-700">{formatDate(order.sampleCollectedAt || order.createdAt)}</div>
+        </div>
       </div>
 
       {/* Results Table */}
@@ -96,76 +108,54 @@ export default function LabReportPrintPage() {
                   : ''
               }`}
             >
-              <td className="py-2.5 px-3 font-semibold text-gray-900">{item.labTest?.name}</td>
-              <td className="py-2.5 px-3 font-mono font-bold">
-                {item.result || (
-                  <span className="text-gray-400 italic font-normal">Pending</span>
-                )}
+              <td className="py-2.5 px-3 font-semibold text-gray-900">
+                {item.labTest?.name}
+                {item.notes && <div className="text-[11px] font-normal text-gray-500 mt-0.5">{item.notes}</div>}
               </td>
-              <td className="py-2.5 px-3 text-gray-600">{item.labTest?.normalRange || '—'}</td>
+              <td className="py-2.5 px-3 font-mono font-bold text-gray-900">{item.result || 'Pending'}</td>
+              <td className="py-2.5 px-3 font-mono text-gray-600">{item.labTest?.normalRange || '—'}</td>
               <td className="py-2.5 px-3 text-gray-600">{item.labTest?.unit || '—'}</td>
-              <td className="py-2.5 px-3 text-center">
-                {item.resultFlag && item.resultFlag !== 'NORMAL' ? (
-                  <span
-                    className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                      item.resultFlag === 'CRITICAL'
-                        ? 'bg-orange-200 text-orange-900'
-                        : item.resultFlag === 'HIGH'
-                        ? 'bg-rose-100 text-rose-800'
-                        : 'bg-blue-100 text-blue-800'
-                    }`}
-                  >
-                    {item.resultFlag}
-                  </span>
-                ) : (
-                  <span className="text-green-700 font-bold text-[10px]">NORMAL</span>
-                )}
+              <td className="py-2.5 px-3 text-center font-bold">
+                <span
+                  className={
+                    item.resultFlag === 'CRITICAL' || item.resultFlag === 'HIGH'
+                      ? 'text-rose-700'
+                      : item.resultFlag === 'LOW'
+                      ? 'text-blue-700'
+                      : 'text-emerald-700'
+                  }
+                >
+                  {item.resultFlag || 'NORMAL'}
+                </span>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
 
-      {/* Notes Section */}
-      {order.items?.some((i: any) => i.notes) && (
-        <div className="mb-6 p-4 bg-gray-50 border border-gray-200 rounded-lg text-xs">
-          <div className="font-bold text-gray-700 mb-2">Clinical Notes / Interpretations:</div>
-          {order.items
-            .filter((i: any) => i.notes)
-            .map((item: any) => (
-              <div key={item.id} className="mb-1">
-                <strong>{item.labTest?.name}:</strong> {item.notes}
-              </div>
-            ))}
-        </div>
-      )}
-
-      {/* Footer / Signatures */}
-      <div className="mt-12 pt-6 border-t border-gray-300 flex justify-between items-end text-xs text-gray-600">
+      {/* Verification & Footer */}
+      <div className="mt-10 pt-4 border-t border-gray-300 flex items-end justify-between text-xs">
         <div>
-          <div className="text-gray-400 mb-1">Report generated on</div>
-          <div className="font-semibold">{formatDateTime(new Date().toISOString())}</div>
+          <div className="text-gray-500">Verification Status</div>
+          <div className="font-bold text-gray-900 mt-0.5">
+            {order.isVerified
+              ? `Verified by ${order.verifiedBy} on ${formatDateTime(order.verifiedAt)}`
+              : 'Preliminary Report (Pending Technologist Verification)'}
+          </div>
         </div>
-        <div className="text-center">
-          <div className="border-t border-black pt-2 w-48">Lab Technologist Signature</div>
-        </div>
-        <div className="text-center">
-          <div className="border-t border-black pt-2 w-48">Lab Director / Pathologist</div>
+        <div className="text-right">
+          <div className="border-t border-gray-400 w-48 pt-1 font-semibold text-gray-800">
+            Authorized Lab Technologist
+          </div>
         </div>
       </div>
 
-      <div className="mt-6 text-center text-[10px] text-gray-400 border-t border-gray-200 pt-3">
-        This report is computer-generated and is valid without signature when issued through the HMS system.
-        Results should be interpreted in clinical context. Contact the lab for queries.
-      </div>
-
-      {/* Print Button (hidden in print) */}
-      <div className="mt-6 flex justify-center print:hidden">
+      <div className="mt-6 print:hidden flex justify-end">
         <button
           onClick={() => window.print()}
-          className="px-6 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800 transition-colors"
+          className="px-4 py-2 bg-teal-700 text-white rounded-lg text-xs font-semibold hover:bg-teal-800"
         >
-          Print This Report
+          Print A4 Report
         </button>
       </div>
     </div>

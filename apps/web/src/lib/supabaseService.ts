@@ -17,6 +17,42 @@ function generateId(): string {
   });
 }
 
+async function getMetaMap(key: string): Promise<Record<string, any>> {
+  const { data } = await supabase.from('system_settings').select('value').eq('key', key).maybeSingle();
+  return data?.value && typeof data.value === 'object' && !Array.isArray(data.value) ? data.value : {};
+}
+
+async function setMetaEntry(key: string, id: string, patch: Record<string, any>): Promise<Record<string, any>> {
+  const current = await getMetaMap(key);
+  const updated = { ...(current[id] || {}), ...patch };
+  await supabase.from('system_settings').upsert(
+    {
+      key,
+      value: { ...current, [id]: updated },
+      updatedAt: new Date().toISOString(),
+    },
+    { onConflict: 'key' }
+  );
+  return updated;
+}
+
+function computeAutoFlag(resultValue?: string, normalRange?: string): string {
+  if (!resultValue || !normalRange) return 'NORMAL';
+  const num = parseFloat(String(resultValue).replace(/,/g, '').trim());
+  if (Number.isNaN(num)) return 'NORMAL';
+  const match = String(normalRange).replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)\s*[-–to]+\s*(-?\d+(?:\.\d+)?)/i);
+  if (match) {
+    const min = parseFloat(match[1]);
+    const max = parseFloat(match[2]);
+    if (!Number.isNaN(min) && !Number.isNaN(max)) {
+      if (num < min) return 'LOW';
+      if (num > max) return 'HIGH';
+      return 'NORMAL';
+    }
+  }
+  return 'NORMAL';
+}
+
 export const supabaseService = {
   // ─── AUTH ──────────────────────────────────────────────────────────────────
   async login(credentials: { username: string; password: string }) {
@@ -1602,124 +1638,336 @@ export const supabaseService = {
 
   // ─── PHARMACY ──────────────────────────────────────────────────────────────
   async getPharmacyInventory() {
-    const { data, error } = await supabase
-      .from('medicines')
-      .select('*, batches:stock_batches(*)')
-      .eq('isActive', true)
-      .order('name');
+    const [{ data, error }, medMeta] = await Promise.all([
+      supabase.from('medicines').select('*, batches:stock_batches(*)').eq('isActive', true).order('name'),
+      getMetaMap('medicine_metadata'),
+    ]);
     if (error) throw new Error(error.message);
-    return data || [];
+    return (data || []).map((m: any) => ({ ...m, ...(medMeta[m.id] || {}) }));
   },
 
-  async getMedicines(q?: string) {
-    let query = supabase
-      .from('medicines')
-      .select('*, batches:stock_batches(*)')
-      .eq('isActive', true)
-      .order('name');
-    if (q && q.trim()) {
-      query = query.or(`name.ilike.%${q.trim()}%,genericName.ilike.%${q.trim()}%`);
+  async getMedicines(q?: string, includeInactive = false) {
+    let query = supabase.from('medicines').select('*, batches:stock_batches(*)').order('name');
+    if (!includeInactive) {
+      query = query.eq('isActive', true);
     }
-    const { data, error } = await query;
+    const [{ data, error }, medMeta] = await Promise.all([query, getMetaMap('medicine_metadata')]);
     if (error) throw new Error(error.message);
-    return { data: data || [], total: (data || []).length };
+
+    let list = (data || []).map((m: any) => ({ ...m, ...(medMeta[m.id] || {}) }));
+    if (q && q.trim()) {
+      const term = q.trim().toLowerCase();
+      list = list.filter(
+        (m: any) =>
+          m.name?.toLowerCase().includes(term) ||
+          m.genericName?.toLowerCase().includes(term) ||
+          m.brand?.toLowerCase().includes(term) ||
+          m.barcode?.toLowerCase().includes(term) ||
+          m.category?.toLowerCase().includes(term)
+      );
+    }
+    return { data: list, total: list.length };
+  },
+
+  async createMedicine(payload: {
+    name: string;
+    genericName?: string;
+    brand?: string;
+    category?: string;
+    strength?: string;
+    dosageForm?: string;
+    unit?: string;
+    barcode?: string;
+    unitPrice: number;
+    lowStockThreshold?: number;
+    manufacturer?: string;
+    isActive?: boolean;
+  }) {
+    const { data: med, error } = await supabase
+      .from('medicines')
+      .insert({
+        name: payload.name.trim(),
+        genericName: payload.genericName?.trim() || null,
+        category: payload.category?.trim() || 'General',
+        unit: payload.unit?.trim() || payload.dosageForm?.trim() || 'Tablet',
+        lowStockThreshold: Number(payload.lowStockThreshold ?? 15),
+        totalStock: 0,
+        unitPrice: Number(payload.unitPrice || 0),
+        isActive: payload.isActive ?? true,
+      })
+      .select()
+      .single();
+    if (error || !med) throw new Error(error?.message || 'Failed to create medicine');
+
+    const extra = {
+      brand: payload.brand?.trim() || '',
+      strength: payload.strength?.trim() || '',
+      dosageForm: payload.dosageForm?.trim() || payload.unit?.trim() || 'Tablet',
+      barcode: payload.barcode?.trim() || '',
+      manufacturer: payload.manufacturer?.trim() || '',
+    };
+    await setMetaEntry('medicine_metadata', med.id, extra);
+    await supabaseService.logAudit('CREATE', 'MEDICINE', med.id, { ...med, ...extra });
+    return { ...med, ...extra };
+  },
+
+  async updateMedicine(id: string, payload: Record<string, any>) {
+    const dbPatch: Record<string, any> = { updatedAt: new Date().toISOString() };
+    if (payload.name !== undefined) dbPatch.name = String(payload.name).trim();
+    if (payload.genericName !== undefined) dbPatch.genericName = payload.genericName ? String(payload.genericName).trim() : null;
+    if (payload.category !== undefined) dbPatch.category = String(payload.category).trim();
+    if (payload.unit !== undefined) dbPatch.unit = String(payload.unit).trim();
+    if (payload.lowStockThreshold !== undefined) dbPatch.lowStockThreshold = Number(payload.lowStockThreshold);
+    if (payload.unitPrice !== undefined) dbPatch.unitPrice = Number(payload.unitPrice);
+    if (payload.isActive !== undefined) dbPatch.isActive = Boolean(payload.isActive);
+
+    const { data: med, error } = await supabase.from('medicines').update(dbPatch).eq('id', id).select().single();
+    if (error || !med) throw new Error(error?.message || 'Failed to update medicine');
+
+    const metaPatch: Record<string, any> = {};
+    if (payload.brand !== undefined) metaPatch.brand = String(payload.brand).trim();
+    if (payload.strength !== undefined) metaPatch.strength = String(payload.strength).trim();
+    if (payload.dosageForm !== undefined) metaPatch.dosageForm = String(payload.dosageForm).trim();
+    if (payload.barcode !== undefined) metaPatch.barcode = String(payload.barcode).trim();
+    if (payload.manufacturer !== undefined) metaPatch.manufacturer = String(payload.manufacturer).trim();
+
+    const extra = Object.keys(metaPatch).length > 0 ? await setMetaEntry('medicine_metadata', id, metaPatch) : (await getMetaMap('medicine_metadata'))[id] || {};
+    await supabaseService.logAudit('UPDATE', 'MEDICINE', id, { ...dbPatch, ...metaPatch });
+    return { ...med, ...extra };
   },
 
   async getPharmacyStockFlat() {
-    const { data, error } = await supabase
-      .from('medicines')
-      .select('*, batches:stock_batches(*)')
-      .eq('isActive', true)
-      .order('name');
+    const [{ data, error }, medMeta] = await Promise.all([
+      supabase.from('medicines').select('*, batches:stock_batches(*)').eq('isActive', true).order('name'),
+      getMetaMap('medicine_metadata'),
+    ]);
     if (error) throw new Error(error.message);
 
+    const today = getTodayDateString();
     return (data || []).map((med: any) => {
-      const activeBatches = (med.batches || [])
+      const meta = medMeta[med.id] || {};
+      const validBatches = (med.batches || [])
+        .filter((b: any) => Number(b.quantity) > 0 && (!b.expiryDate || b.expiryDate.slice(0, 10) >= today))
+        .sort((a: any, b: any) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
+      const anyBatches = (med.batches || [])
         .filter((b: any) => Number(b.quantity) > 0)
         .sort((a: any, b: any) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
-      const primaryBatch = activeBatches[0] || (med.batches || [])[0];
+      const primaryBatch = validBatches[0] || anyBatches[0];
+      const availableNonExpiredStock = validBatches.reduce((sum: number, b: any) => sum + Number(b.quantity || 0), 0);
+      const totalBatchStock = anyBatches.reduce((sum: number, b: any) => sum + Number(b.quantity || 0), 0);
+
       return {
         id: med.id,
         medicineId: med.id,
         name: med.name,
         genericName: med.genericName,
-        batch: primaryBatch?.batchNumber || 'DEFAULT',
+        category: med.category,
+        unit: med.unit,
+        brand: meta.brand || '',
+        strength: meta.strength || '',
+        dosageForm: meta.dosageForm || med.unit || 'Tablet',
+        barcode: meta.barcode || '',
+        manufacturer: meta.manufacturer || '',
+        batch: primaryBatch?.batchNumber || 'NO-BATCH',
         batchId: primaryBatch?.id,
-        stock: Number(med.totalStock ?? 0),
+        stock: validBatches.length > 0 ? availableNonExpiredStock : Number(med.totalStock ?? 0),
+        totalBatchStock,
         unitPrice: Number(primaryBatch?.sellPrice ?? med.unitPrice ?? 0),
-        expiry: primaryBatch?.expiryDate || new Date(Date.now() + 365 * 86400000).toISOString(),
-        lowStockThreshold: med.lowStockThreshold ?? 15,
+        expiry: primaryBatch?.expiryDate || null,
+        lowStockThreshold: Number(med.lowStockThreshold ?? 15),
+        hasExpiredOnly: anyBatches.length > 0 && validBatches.length === 0,
       };
     });
   },
 
   async getPharmacyAlerts() {
-    const { data: meds } = await supabase.from('medicines').select('*').eq('isActive', true);
-    const { data: batches } = await supabase.from('stock_batches').select('*, medicine:medicines(name)').gt('quantity', 0);
-    const lowStock = (meds || []).filter((m: any) => Number(m.totalStock || 0) <= Number(m.lowStockThreshold || 15));
-    const ninetyDays = new Date(Date.now() + 90 * 86400000).toISOString();
-    const nearExpiry = (batches || []).filter((b: any) => b.expiryDate && b.expiryDate <= ninetyDays);
-    return { lowStock, nearExpiry };
+    const [{ data: meds }, { data: batches }] = await Promise.all([
+      supabase.from('medicines').select('*').eq('isActive', true),
+      supabase.from('stock_batches').select('*, medicine:medicines(name, unit)').gt('quantity', 0),
+    ]);
+    const today = getTodayDateString();
+    const ninetyDays = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+
+    const outOfStock = (meds || []).filter((m: any) => Number(m.totalStock || 0) <= 0);
+    const lowStock = (meds || []).filter(
+      (m: any) => Number(m.totalStock || 0) > 0 && Number(m.totalStock || 0) <= Number(m.lowStockThreshold || 15)
+    );
+    const expired = (batches || []).filter((b: any) => b.expiryDate && b.expiryDate.slice(0, 10) < today);
+    const nearExpiry = (batches || []).filter(
+      (b: any) => b.expiryDate && b.expiryDate.slice(0, 10) >= today && b.expiryDate.slice(0, 10) <= ninetyDays
+    );
+
+    return { lowStock, outOfStock, nearExpiry, expired };
   },
 
-  async getStockBatches(medicineId?: string) {
-    let query = supabase.from('stock_batches').select('*, medicine:medicines(*)').gt('quantity', 0);
+  async getStockBatches(medicineId?: string, includeZero = false) {
+    let query = supabase.from('stock_batches').select('*, medicine:medicines(*)');
+    if (!includeZero) {
+      query = query.gt('quantity', 0);
+    }
     if (medicineId) {
       query = query.eq('medicineId', medicineId);
     }
-    const { data, error } = await query.order('expiryDate', { ascending: true });
+    const [{ data, error }, batchMeta] = await Promise.all([
+      query.order('expiryDate', { ascending: true }),
+      getMetaMap('batch_metadata'),
+    ]);
     if (error) throw new Error(error.message);
-    return data || [];
+
+    const today = getTodayDateString();
+    const ninetyDays = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+
+    return (data || []).map((b: any) => {
+      const exp = b.expiryDate ? String(b.expiryDate).slice(0, 10) : '';
+      let expiryStatus: 'EXPIRED' | 'NEAR_EXPIRY' | 'ACTIVE' | 'DEPLETED' = 'ACTIVE';
+      if (Number(b.quantity) <= 0) expiryStatus = 'DEPLETED';
+      else if (exp && exp < today) expiryStatus = 'EXPIRED';
+      else if (exp && exp <= ninetyDays) expiryStatus = 'NEAR_EXPIRY';
+      return {
+        ...b,
+        ...(batchMeta[b.id] || {}),
+        expiryStatus,
+      };
+    });
   },
 
   async receiveStockBatch(payload: {
     medicineId: string;
     batchNumber: string;
     expiryDate: string;
+    manufacturingDate?: string;
+    supplier?: string;
     quantity: number;
     sellPrice: number;
     costPrice?: number;
   }) {
-    // 1. Insert batch
+    const qty = Number(payload.quantity);
+    if (!qty || qty <= 0) throw new Error('Quantity received must be greater than zero.');
+
     const { data: batch, error: bError } = await supabase
       .from('stock_batches')
       .insert({
         medicineId: payload.medicineId,
-        batchNumber: payload.batchNumber,
+        batchNumber: payload.batchNumber.trim(),
         expiryDate: payload.expiryDate,
-        quantity: Number(payload.quantity),
+        quantity: qty,
         sellPrice: Number(payload.sellPrice),
         costPrice: Number(payload.costPrice || 0),
       })
       .select()
       .single();
 
-    if (bError) throw new Error(bError.message);
+    if (bError || !batch) throw new Error(bError?.message || 'Failed to receive stock batch');
 
-    // 2. Update total stock on medicine
-    const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', payload.medicineId).single();
-    const newTotal = (med?.totalStock || 0) + Number(payload.quantity);
-    await supabase.from('medicines').update({ totalStock: newTotal }).eq('id', payload.medicineId);
+    if (payload.supplier || payload.manufacturingDate) {
+      await setMetaEntry('batch_metadata', batch.id, {
+        supplier: payload.supplier?.trim() || '',
+        manufacturingDate: payload.manufacturingDate || '',
+      });
+    }
 
-    // 3. Record stock movement
+    const { data: med } = await supabase.from('medicines').select('totalStock, unitPrice').eq('id', payload.medicineId).single();
+    const newTotal = Number(med?.totalStock || 0) + qty;
+    await supabase
+      .from('medicines')
+      .update({
+        totalStock: newTotal,
+        unitPrice: Number(payload.sellPrice || med?.unitPrice || 0),
+        updatedAt: new Date().toISOString(),
+      })
+      .eq('id', payload.medicineId);
+
     await supabase.from('stock_movements').insert({
       medicineId: payload.medicineId,
       batchId: batch.id,
       movementType: 'IN',
-      quantity: Number(payload.quantity),
-      reason: `Batch intake: ${payload.batchNumber}`,
+      quantity: qty,
+      reason: `Batch intake: ${payload.batchNumber}${payload.supplier ? ` (${payload.supplier})` : ''}`,
     });
 
+    await supabaseService.logAudit('CREATE', 'STOCK_BATCH', batch.id, { ...batch, supplier: payload.supplier });
     return batch;
+  },
+
+  async adjustStockBatch(payload: {
+    medicineId: string;
+    batchId: string;
+    movementType: 'ADJUSTMENT' | 'DAMAGED';
+    quantity: number;
+    reason: string;
+  }) {
+    const qty = Number(payload.quantity);
+    if (!qty || qty <= 0) throw new Error('Adjustment quantity must be greater than zero.');
+
+    const { data: batch, error: bErr } = await supabase
+      .from('stock_batches')
+      .select('*')
+      .eq('id', payload.batchId)
+      .single();
+    if (bErr || !batch) throw new Error('Stock batch not found.');
+    if (Number(batch.quantity) < qty) {
+      throw new Error(`Cannot deduct ${qty} units: batch only has ${batch.quantity} units available.`);
+    }
+
+    const newBatchQty = Number(batch.quantity) - qty;
+    await supabase.from('stock_batches').update({ quantity: newBatchQty }).eq('id', batch.id);
+
+    const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', payload.medicineId).single();
+    const newMedTotal = Math.max(0, Number(med?.totalStock || 0) - qty);
+    await supabase
+      .from('medicines')
+      .update({ totalStock: newMedTotal, updatedAt: new Date().toISOString() })
+      .eq('id', payload.medicineId);
+
+    const reasonText =
+      payload.movementType === 'DAMAGED'
+        ? `[DAMAGED] ${payload.reason || 'Damaged / spoiled stock write-off'}`
+        : `[ADJUSTMENT] ${payload.reason || 'Manual stock adjustment'}`;
+
+    const { data: movement, error: mErr } = await supabase
+      .from('stock_movements')
+      .insert({
+        medicineId: payload.medicineId,
+        batchId: payload.batchId,
+        movementType: payload.movementType === 'DAMAGED' ? 'OUT' : 'ADJUSTMENT',
+        quantity: qty,
+        reason: reasonText,
+      })
+      .select()
+      .single();
+    if (mErr) throw new Error(mErr.message);
+
+    await supabaseService.logAudit('UPDATE', 'STOCK_BATCH', payload.batchId, {
+      movementType: payload.movementType,
+      deducted: qty,
+      reason: reasonText,
+    });
+    return movement;
+  },
+
+  async getStockMovements(limit = 100) {
+    const { data, error } = await supabase
+      .from('stock_movements')
+      .select('*, medicine:medicines(name, unit), batch:stock_batches(batchNumber, expiryDate)')
+      .order('createdAt', { ascending: false })
+      .limit(limit);
+    if (error) throw new Error(error.message);
+    return data || [];
   },
 
   async processPharmacySale(payload: {
     patientId?: string;
     patientMR?: string;
+    prescriptionId?: string;
+    discount?: number;
     billingMode?: 'DIRECT' | 'ACCOUNT';
     mode?: 'CASH_POS' | 'PATIENT_ACCOUNT' | 'DIRECT' | 'ACCOUNT';
     items: Array<{ medicineId: string; batchId?: string; quantity: number; unitPrice: number }>;
   }) {
+    if (!payload.items || payload.items.length === 0) {
+      throw new Error('Cart is empty.');
+    }
+
     const billingMode: 'DIRECT' | 'ACCOUNT' =
       payload.billingMode === 'ACCOUNT' ||
       payload.mode === 'PATIENT_ACCOUNT' ||
@@ -1745,8 +1993,75 @@ export const supabaseService = {
       throw new Error('Patient MR Number or ID is required to charge to patient account.');
     }
 
+    // Prevent duplicate prescription dispensing
+    if (payload.prescriptionId) {
+      const dispensedMap = await getMetaMap('dispensed_prescriptions');
+      if (dispensedMap[payload.prescriptionId]) {
+        throw new Error(
+          `This prescription was already dispensed (Sale #${dispensedMap[payload.prescriptionId].saleNumber}).`
+        );
+      }
+    }
+
+    // Validate non-expired FEFO stock availability BEFORE creating the sale
+    const today = getTodayDateString();
+    const fefoPlans: Array<{
+      item: { medicineId: string; quantity: number; unitPrice: number };
+      medName: string;
+      allocations: Array<{ batchId: string; batchNumber: string; deduct: number; currentQty: number }>;
+    }> = [];
+
+    for (const item of payload.items) {
+      const requestedQty = Number(item.quantity);
+      if (requestedQty <= 0) throw new Error('Item quantity must be greater than zero.');
+
+      const { data: med } = await supabase
+        .from('medicines')
+        .select('id, name, totalStock')
+        .eq('id', item.medicineId)
+        .single();
+      const medName = med?.name || item.medicineId;
+
+      const { data: batches } = await supabase
+        .from('stock_batches')
+        .select('*')
+        .eq('medicineId', item.medicineId)
+        .gt('quantity', 0)
+        .order('expiryDate', { ascending: true });
+
+      const eligibleBatches = (batches || []).filter(
+        (b: any) => !b.expiryDate || String(b.expiryDate).slice(0, 10) >= today
+      );
+      const totalEligible = eligibleBatches.reduce((sum: number, b: any) => sum + Number(b.quantity || 0), 0);
+
+      if (totalEligible < requestedQty) {
+        throw new Error(
+          `Insufficient non-expired stock for "${medName}". Available: ${totalEligible}, Requested: ${requestedQty}.`
+        );
+      }
+
+      let remaining = requestedQty;
+      const allocations: Array<{ batchId: string; batchNumber: string; deduct: number; currentQty: number }> = [];
+      for (const b of eligibleBatches) {
+        if (remaining <= 0) break;
+        const avail = Number(b.quantity);
+        const deduct = Math.min(avail, remaining);
+        allocations.push({
+          batchId: b.id,
+          batchNumber: b.batchNumber,
+          deduct,
+          currentQty: avail,
+        });
+        remaining -= deduct;
+      }
+
+      fefoPlans.push({ item, medName, allocations });
+    }
+
+    const subtotal = payload.items.reduce((sum, i) => sum + Number(i.quantity) * Number(i.unitPrice), 0);
+    const discount = Math.max(0, Math.min(subtotal, Number(payload.discount || 0)));
+    const totalAmount = Math.max(0, subtotal - discount);
     const saleNumber = `POS-${Date.now().toString().slice(-6)}`;
-    const totalAmount = payload.items.reduce((sum, i) => sum + Number(i.quantity) * Number(i.unitPrice), 0);
 
     // 1. Create sale record
     const { data: sale, error: sError } = await supabase
@@ -1760,66 +2075,68 @@ export const supabaseService = {
       .select()
       .single();
 
-    if (sError) throw new Error(sError.message);
+    if (sError || !sale) throw new Error(sError?.message || 'Failed to record sale');
 
-    // 2. Insert items and deduct stock using FEFO
-    for (const item of payload.items) {
-      let remainingToDeduct = Number(item.quantity);
-      let batchToUse = item.batchId;
-
-      if (!batchToUse) {
-        // Find earliest expiry batch
-        const { data: batches } = await supabase
+    // 2. Execute FEFO deductions, sale items, and stock movements
+    for (const plan of fefoPlans) {
+      for (const alloc of plan.allocations) {
+        await supabase
           .from('stock_batches')
-          .select('*')
-          .eq('medicineId', item.medicineId)
-          .gt('quantity', 0)
-          .order('expiryDate', { ascending: true });
+          .update({ quantity: alloc.currentQty - alloc.deduct })
+          .eq('id', alloc.batchId);
 
-        if (batches && batches.length > 0) {
-          batchToUse = batches[0].id;
-        }
+        await supabase.from('pharmacy_sale_items').insert({
+          pharmacySaleId: sale.id,
+          medicineId: plan.item.medicineId,
+          batchId: alloc.batchId,
+          quantity: alloc.deduct,
+          unitPrice: plan.item.unitPrice,
+          totalPrice: alloc.deduct * plan.item.unitPrice,
+        });
+
+        await supabase.from('stock_movements').insert({
+          medicineId: plan.item.medicineId,
+          batchId: alloc.batchId,
+          movementType: 'OUT',
+          quantity: alloc.deduct,
+          reason: `Dispensary POS sale #${saleNumber} (Batch ${alloc.batchNumber})`,
+        });
       }
 
-      if (batchToUse) {
-        const { data: batch } = await supabase.from('stock_batches').select('quantity').eq('id', batchToUse).single();
-        if (batch) {
-          const deduct = Math.min(batch.quantity, remainingToDeduct);
-          await supabase.from('stock_batches').update({ quantity: batch.quantity - deduct }).eq('id', batchToUse);
-        }
-      }
-
-      // Update medicine total stock
-      const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', item.medicineId).single();
+      const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', plan.item.medicineId).single();
       if (med) {
-        await supabase.from('medicines').update({ totalStock: Math.max(0, med.totalStock - item.quantity) }).eq('id', item.medicineId);
+        await supabase
+          .from('medicines')
+          .update({
+            totalStock: Math.max(0, Number(med.totalStock) - Number(plan.item.quantity)),
+            updatedAt: new Date().toISOString(),
+          })
+          .eq('id', plan.item.medicineId);
       }
+    }
 
-      await supabase.from('pharmacy_sale_items').insert({
-        pharmacySaleId: sale.id,
-        medicineId: item.medicineId,
-        batchId: batchToUse || null,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        totalPrice: item.quantity * item.unitPrice,
-      });
+    // 3. Save sale metadata & mark prescription dispensed if applicable
+    await setMetaEntry('pharmacy_sale_metadata', sale.id, {
+      subtotal,
+      discount,
+      prescriptionId: payload.prescriptionId || null,
+    });
 
-      await supabase.from('stock_movements').insert({
-        medicineId: item.medicineId,
-        batchId: batchToUse || null,
-        movementType: 'OUT',
-        quantity: item.quantity,
-        reason: `Dispensary POS sale #${saleNumber}`,
+    if (payload.prescriptionId) {
+      await setMetaEntry('dispensed_prescriptions', payload.prescriptionId, {
+        saleId: sale.id,
+        saleNumber,
+        dispensedAt: new Date().toISOString(),
       });
     }
 
-    // 3. If billingMode is ACCOUNT, post to patient account
+    // 4. If billingMode is ACCOUNT, post to patient account
     if (billingMode === 'ACCOUNT' && patientId) {
       const accountId = await supabaseService.resolveAccountId(patientId);
       await supabase.from('account_items').insert({
         patientAccountId: accountId,
         source: 'PHARMACY',
-        description: `Dispensary Medication Sale #${saleNumber}`,
+        description: `Dispensary Medication Sale #${saleNumber}${discount > 0 ? ` (Discount: Rs. ${discount})` : ''}`,
         quantity: 1,
         unitPrice: totalAmount,
         amount: totalAmount,
@@ -1829,40 +2146,222 @@ export const supabaseService = {
       await supabaseService.recalculateAccountBalance(accountId);
     }
 
-    return sale;
+    await supabaseService.logAudit('CREATE', 'PHARMACY_SALE', sale.id, {
+      saleNumber,
+      billingMode,
+      totalAmount,
+      discount,
+      prescriptionId: payload.prescriptionId || null,
+    });
+
+    return { ...sale, subtotal, discount };
+  },
+
+  async getPharmacySales(page = 1, limit = 50) {
+    const [{ data, error }, saleMeta] = await Promise.all([
+      supabase
+        .from('pharmacy_sales')
+        .select('*, patient:patients(fullName, mrNumber), items:pharmacy_sale_items(*, medicine:medicines(name, unit), batch:stock_batches(batchNumber))')
+        .order('createdAt', { ascending: false })
+        .limit(limit),
+      getMetaMap('pharmacy_sale_metadata'),
+    ]);
+    if (error) throw new Error(error.message);
+    const list = (data || []).map((s: any) => ({ ...s, ...(saleMeta[s.id] || {}) }));
+    return { data: list, total: list.length, totalPages: 1 };
+  },
+
+  async returnPharmacySale(saleId: string, reason: string) {
+    const saleMeta = await getMetaMap('pharmacy_sale_metadata');
+    if (saleMeta[saleId]?.returnedAt) {
+      throw new Error('This sale has already been returned.');
+    }
+
+    const { data: sale, error } = await supabase
+      .from('pharmacy_sales')
+      .select('*, items:pharmacy_sale_items(*)')
+      .eq('id', saleId)
+      .single();
+    if (error || !sale) throw new Error('Sale record not found.');
+
+    for (const item of sale.items || []) {
+      if (item.batchId) {
+        const { data: batch } = await supabase.from('stock_batches').select('quantity').eq('id', item.batchId).maybeSingle();
+        if (batch) {
+          await supabase
+            .from('stock_batches')
+            .update({ quantity: Number(batch.quantity) + Number(item.quantity) })
+            .eq('id', item.batchId);
+        }
+      }
+      const { data: med } = await supabase.from('medicines').select('totalStock').eq('id', item.medicineId).maybeSingle();
+      if (med) {
+        await supabase
+          .from('medicines')
+          .update({ totalStock: Number(med.totalStock) + Number(item.quantity), updatedAt: new Date().toISOString() })
+          .eq('id', item.medicineId);
+      }
+
+      await supabase.from('stock_movements').insert({
+        medicineId: item.medicineId,
+        batchId: item.batchId || null,
+        movementType: 'IN',
+        quantity: Number(item.quantity),
+        reason: `Sale return #${sale.saleNumber}: ${reason || 'Customer return'}`,
+      });
+    }
+
+    if (sale.billingMode === 'ACCOUNT' && sale.patientId) {
+      const accountId = await supabaseService.resolveAccountId(sale.patientId);
+      await supabase.from('account_items').insert({
+        patientAccountId: accountId,
+        source: 'PHARMACY',
+        description: `Return Credit for Sale #${sale.saleNumber}`,
+        quantity: 1,
+        unitPrice: -Number(sale.totalAmount),
+        amount: -Number(sale.totalAmount),
+        discount: 0,
+        status: 'PENDING',
+      });
+      await supabaseService.recalculateAccountBalance(accountId);
+    }
+
+    const updatedMeta = await setMetaEntry('pharmacy_sale_metadata', saleId, {
+      returnedAt: new Date().toISOString(),
+      returnReason: reason || 'Returned at dispensary',
+    });
+    await supabaseService.logAudit('UPDATE', 'PHARMACY_SALE_RETURN', saleId, updatedMeta);
+    return { success: true, ...updatedMeta };
+  },
+
+  async getPharmacyDashboardStats() {
+    const today = getTodayDateString();
+    const [{ data: sales }, { data: meds }, alerts] = await Promise.all([
+      supabase.from('pharmacy_sales').select('id, totalAmount, createdAt').gte('createdAt', `${today}T00:00:00.000Z`),
+      supabase.from('medicines').select('id, totalStock').eq('isActive', true),
+      supabaseService.getPharmacyAlerts(),
+    ]);
+
+    const todaySalesTotal = (sales || []).reduce((sum: number, s: any) => sum + Number(s.totalAmount || 0), 0);
+    const totalStockUnits = (meds || []).reduce((sum: number, m: any) => sum + Number(m.totalStock || 0), 0);
+
+    return {
+      todaySalesTotal,
+      todaySalesCount: (sales || []).length,
+      totalMedicines: (meds || []).length,
+      totalStockUnits,
+      lowStockCount: alerts.lowStock.length,
+      outOfStockCount: alerts.outOfStock.length,
+      nearExpiryCount: alerts.nearExpiry.length,
+      expiredCount: alerts.expired.length,
+    };
   },
 
   async getPendingPrescriptions() {
-    const { data, error } = await supabase
-      .from('prescriptions')
-      .select('*, patient:patients(*), doctor:doctors(*), items:prescription_items(*)')
-      .order('createdAt', { ascending: false })
-      .limit(20);
+    const [{ data, error }, dispensedMap] = await Promise.all([
+      supabase
+        .from('prescriptions')
+        .select('*, patient:patients(*), doctor:doctors(*), items:prescription_items(*)')
+        .order('createdAt', { ascending: false })
+        .limit(50),
+      getMetaMap('dispensed_prescriptions'),
+    ]);
     if (error) throw new Error(error.message);
-    return data || [];
+
+    return (data || []).map((p: any) => ({
+      ...p,
+      isDispensed: Boolean(dispensedMap[p.id]),
+      dispensedAt: dispensedMap[p.id]?.dispensedAt || null,
+      dispensedSaleNumber: dispensedMap[p.id]?.saleNumber || null,
+    }));
   },
 
   // ─── DIAGNOSTIC LAB ────────────────────────────────────────────────────────
-  async getLabCatalog() {
-    const { data, error } = await supabase.from('lab_tests').select('*').eq('isActive', true).order('category');
+  async getLabCatalog(includeInactive = false) {
+    let query = supabase.from('lab_tests').select('*').order('category').order('testName');
+    if (!includeInactive) {
+      query = query.eq('isActive', true);
+    }
+    const [{ data, error }, testMeta] = await Promise.all([query, getMetaMap('lab_test_metadata')]);
     if (error) throw new Error(error.message);
-    return data || [];
+    return (data || []).map((t: any) => ({
+      ...t,
+      specimenType: testMeta[t.id]?.specimenType || 'Blood / Serum',
+    }));
+  },
+
+  async createLabTest(payload: {
+    testName: string;
+    code?: string;
+    category?: string;
+    price: number;
+    normalRange?: string;
+    unit?: string;
+    specimenType?: string;
+    isActive?: boolean;
+  }) {
+    const { data: test, error } = await supabase
+      .from('lab_tests')
+      .insert({
+        testName: payload.testName.trim(),
+        code: payload.code?.trim() || `TST-${Date.now().toString().slice(-4)}`,
+        category: payload.category?.trim() || 'Pathology',
+        price: Number(payload.price || 0),
+        normalRange: payload.normalRange?.trim() || '',
+        unit: payload.unit?.trim() || '',
+        isActive: payload.isActive ?? true,
+      })
+      .select()
+      .single();
+    if (error || !test) throw new Error(error?.message || 'Failed to create lab test');
+
+    const specimenType = payload.specimenType?.trim() || 'Blood / Serum';
+    await setMetaEntry('lab_test_metadata', test.id, { specimenType });
+    await supabaseService.logAudit('CREATE', 'LAB_TEST', test.id, { ...test, specimenType });
+    return { ...test, specimenType };
+  },
+
+  async updateLabTest(id: string, payload: Record<string, any>) {
+    const dbPatch: Record<string, any> = {};
+    if (payload.testName !== undefined) dbPatch.testName = String(payload.testName).trim();
+    if (payload.code !== undefined) dbPatch.code = String(payload.code).trim();
+    if (payload.category !== undefined) dbPatch.category = String(payload.category).trim();
+    if (payload.price !== undefined) dbPatch.price = Number(payload.price);
+    if (payload.normalRange !== undefined) dbPatch.normalRange = String(payload.normalRange).trim();
+    if (payload.unit !== undefined) dbPatch.unit = String(payload.unit).trim();
+    if (payload.isActive !== undefined) dbPatch.isActive = Boolean(payload.isActive);
+
+    const { data: test, error } = await supabase.from('lab_tests').update(dbPatch).eq('id', id).select().single();
+    if (error || !test) throw new Error(error?.message || 'Failed to update lab test');
+
+    let specimenType = (await getMetaMap('lab_test_metadata'))[id]?.specimenType || 'Blood / Serum';
+    if (payload.specimenType !== undefined) {
+      specimenType = String(payload.specimenType).trim() || 'Blood / Serum';
+      await setMetaEntry('lab_test_metadata', id, { specimenType });
+    }
+    await supabaseService.logAudit('UPDATE', 'LAB_TEST', id, { ...dbPatch, specimenType });
+    return { ...test, specimenType };
   },
 
   async getLabOrders() {
-    const { data, error } = await supabase
-      .from('lab_orders')
-      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
-      .order('createdAt', { ascending: false });
+    const [{ data, error }, orderMeta] = await Promise.all([
+      supabase
+        .from('lab_orders')
+        .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*)')
+        .order('createdAt', { ascending: false }),
+      getMetaMap('lab_order_metadata'),
+    ]);
     if (error) throw new Error(error.message);
 
     return (data || []).map((o: any) => {
       const items = o.items || [];
+      const meta = orderMeta[o.id] || {};
       const testName =
         items.length > 0
           ? items.map((i: any) => i.testName).filter(Boolean).join(', ')
           : o.orderNumber || 'Diagnostic Investigation';
       const fee = items.reduce((sum: number, i: any) => sum + Number(i.price || 0), 0);
+      const hasAbnormal = items.some((i: any) => i.flag === 'HIGH' || i.flag === 'LOW' || i.flag === 'CRITICAL');
       const resultNotes = items
         .map((i: any) => {
           if (i.resultValue) return `${i.testName}: ${i.resultValue}${i.notes ? ` (${i.notes})` : ''}`;
@@ -1873,6 +2372,16 @@ export const supabaseService = {
 
       return {
         ...o,
+        priority: meta.priority || 'ROUTINE',
+        sampleStatus: meta.sampleStatus || (o.status === 'PENDING' ? 'PENDING_COLLECTION' : 'RECEIVED'),
+        specimenType: meta.specimenType || 'Blood / Serum',
+        sampleCollectedAt: meta.sampleCollectedAt || null,
+        sampleReceivedAt: meta.sampleReceivedAt || null,
+        rejectionReason: meta.rejectionReason || '',
+        isVerified: Boolean(meta.isVerified),
+        verifiedBy: meta.verifiedBy || null,
+        verifiedAt: meta.verifiedAt || null,
+        hasAbnormal,
         testName,
         patientName: o.patient?.fullName || 'Unknown Patient',
         mrNumber: o.patient?.mrNumber || 'N/A',
@@ -1885,13 +2394,19 @@ export const supabaseService = {
   },
 
   async getLabOrder(id: string) {
-    const { data, error } = await supabase
-      .from('lab_orders')
-      .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*), attachments:lab_attachments(*)')
-      .eq('id', id)
-      .single();
+    const [{ data, error }, orderMeta, testMeta, settingsRow] = await Promise.all([
+      supabase
+        .from('lab_orders')
+        .select('*, patient:patients(*), doctor:doctors(*), items:lab_order_items(*), attachments:lab_attachments(*)')
+        .eq('id', id)
+        .single(),
+      getMetaMap('lab_order_metadata'),
+      getMetaMap('lab_test_metadata'),
+      supabase.from('system_settings').select('value').eq('key', 'hospital_profile').maybeSingle(),
+    ]);
     if (error) throw new Error(error.message);
 
+    const meta = orderMeta[id] || {};
     const enrichedItems = (data.items || []).map((item: any) => ({
       ...item,
       result: item.resultValue || '',
@@ -1902,13 +2417,102 @@ export const supabaseService = {
         price: item.price,
         normalRange: item.normalRange,
         unit: item.unit,
+        specimenType: (item.testId && testMeta[item.testId]?.specimenType) || meta.specimenType || 'Blood / Serum',
       },
     }));
 
     return {
       ...data,
+      priority: meta.priority || 'ROUTINE',
+      sampleStatus: meta.sampleStatus || (data.status === 'PENDING' ? 'PENDING_COLLECTION' : 'RECEIVED'),
+      specimenType: meta.specimenType || 'Blood / Serum',
+      sampleCollectedAt: meta.sampleCollectedAt || null,
+      sampleReceivedAt: meta.sampleReceivedAt || null,
+      rejectionReason: meta.rejectionReason || '',
+      isVerified: Boolean(meta.isVerified),
+      verifiedBy: meta.verifiedBy || null,
+      verifiedAt: meta.verifiedAt || null,
+      correctionReason: meta.correctionReason || null,
+      hospitalProfile: settingsRow?.data?.value || null,
       items: enrichedItems,
     };
+  },
+
+  async updateLabOrderSample(
+    orderId: string,
+    payload: {
+      sampleStatus: string;
+      specimenType?: string;
+      priority?: string;
+      rejectionReason?: string;
+    }
+  ) {
+    const now = new Date().toISOString();
+    const existing = (await getMetaMap('lab_order_metadata'))[orderId] || {};
+    const patch: Record<string, any> = {
+      sampleStatus: payload.sampleStatus,
+      specimenType: payload.specimenType || existing.specimenType || 'Blood / Serum',
+      priority: payload.priority || existing.priority || 'ROUTINE',
+      rejectionReason: payload.sampleStatus === 'REJECTED' ? payload.rejectionReason || '' : '',
+    };
+    if (payload.sampleStatus === 'COLLECTED' && !existing.sampleCollectedAt) {
+      patch.sampleCollectedAt = now;
+    }
+    if (payload.sampleStatus === 'RECEIVED') {
+      if (!existing.sampleCollectedAt) patch.sampleCollectedAt = now;
+      patch.sampleReceivedAt = now;
+    }
+
+    const updatedMeta = await setMetaEntry('lab_order_metadata', orderId, patch);
+
+    if (payload.sampleStatus === 'RECEIVED' || payload.sampleStatus === 'COLLECTED') {
+      const { data: ord } = await supabase.from('lab_orders').select('status').eq('id', orderId).single();
+      if (ord?.status === 'PENDING') {
+        await supabase.from('lab_orders').update({ status: 'IN_PROGRESS', updatedAt: now }).eq('id', orderId);
+      }
+    }
+
+    await supabaseService.logAudit('UPDATE', 'LAB_SAMPLE', orderId, patch);
+    return updatedMeta;
+  },
+
+  async verifyLabOrder(orderId: string, verifiedBy: string) {
+    const now = new Date().toISOString();
+    const updatedMeta = await setMetaEntry('lab_order_metadata', orderId, {
+      isVerified: true,
+      verifiedBy: verifiedBy || 'Lab Technologist',
+      verifiedAt: now,
+    });
+
+    const { data, error } = await supabase
+      .from('lab_orders')
+      .update({ status: 'COMPLETED', updatedAt: now })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+
+    await supabaseService.logAudit('UPDATE', 'LAB_VERIFY', orderId, { verifiedBy, verifiedAt: now });
+    return { ...data, ...updatedMeta };
+  },
+
+  async unlockLabOrderForCorrection(orderId: string, reason: string, actorName: string) {
+    if (!reason || !reason.trim()) {
+      throw new Error('A correction reason is required to unlock verified results.');
+    }
+    const now = new Date().toISOString();
+    const updatedMeta = await setMetaEntry('lab_order_metadata', orderId, {
+      isVerified: false,
+      correctionReason: reason.trim(),
+      unlockedBy: actorName || 'Lab Technologist',
+      unlockedAt: now,
+    });
+    await supabase
+      .from('lab_orders')
+      .update({ status: 'IN_PROGRESS', updatedAt: now })
+      .eq('id', orderId);
+    await supabaseService.logAudit('UPDATE', 'LAB_CORRECTION_UNLOCK', orderId, { reason, actorName });
+    return updatedMeta;
   },
 
   async createWalkInLabOrder(payload: { patientId: string; items: Array<{ labTestId: string }>; notes?: string }) {
@@ -1960,11 +2564,24 @@ export const supabaseService = {
     itemId: string,
     payload: { result?: string; resultFlag?: string; notes?: string }
   ) {
+    const orderMeta = await getMetaMap('lab_order_metadata');
+    if (orderMeta[orderId]?.isVerified) {
+      throw new Error('Results are verified and locked. Unlock for correction with a reason before editing.');
+    }
+
+    const { data: existingItem } = await supabase
+      .from('lab_order_items')
+      .select('normalRange')
+      .eq('id', itemId)
+      .single();
+
+    const finalFlag = payload.resultFlag || computeAutoFlag(payload.result, existingItem?.normalRange);
+
     const { data: item, error: iError } = await supabase
       .from('lab_order_items')
       .update({
         resultValue: payload.result ?? '',
-        flag: payload.resultFlag || 'NORMAL',
+        flag: finalFlag,
         notes: payload.notes ?? '',
       })
       .eq('id', itemId)

@@ -152,6 +152,10 @@ class SupabaseApiAdapter {
       }
 
       // 7. Pharmacy
+      if (path === '/pharmacy/dashboard') {
+        const data = await supabaseService.getPharmacyDashboardStats();
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path === '/pharmacy/inventory') {
         const data = await supabaseService.getPharmacyInventory();
         return { data: data as T, status: 200, statusText: 'OK' };
@@ -162,7 +166,8 @@ class SupabaseApiAdapter {
       }
       if (path === '/pharmacy/medicines') {
         const q = queryParams.get('q') || undefined;
-        const data = await supabaseService.getMedicines(q);
+        const includeInactive = queryParams.get('includeInactive') === 'true';
+        const data = await supabaseService.getMedicines(q, includeInactive);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
       if (path === '/pharmacy/alerts') {
@@ -171,7 +176,19 @@ class SupabaseApiAdapter {
       }
       if (path === '/pharmacy/batches') {
         const medicineId = queryParams.get('medicineId') || undefined;
-        const data = await supabaseService.getStockBatches(medicineId);
+        const includeZero = queryParams.get('includeZero') === 'true';
+        const data = await supabaseService.getStockBatches(medicineId, includeZero);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/pharmacy/movements') {
+        const limit = Number(queryParams.get('limit') || 100);
+        const data = await supabaseService.getStockMovements(limit);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path === '/pharmacy/sales') {
+        const page = Number(queryParams.get('page') || 1);
+        const limit = Number(queryParams.get('limit') || 50);
+        const data = await supabaseService.getPharmacySales(page, limit);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
       if (path === '/pharmacy/prescriptions/pending') {
@@ -181,7 +198,8 @@ class SupabaseApiAdapter {
 
       // 8. Laboratory
       if (path === '/lab/catalog' || path === '/lab/tests') {
-        const data = await supabaseService.getLabCatalog();
+        const includeInactive = queryParams.get('includeInactive') === 'true';
+        const data = await supabaseService.getLabCatalog(includeInactive);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
       if (path === '/lab/orders' || path === '/lab-orders') {
@@ -368,19 +386,50 @@ class SupabaseApiAdapter {
       }
 
       // Pharmacy
+      if (path === '/pharmacy/medicines') {
+        const data = await supabaseService.createMedicine(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
       if (path === '/pharmacy/batches') {
         const data = await supabaseService.receiveStockBatch(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
+      if (path === '/pharmacy/batches/adjust') {
+        const data = await supabaseService.adjustStockBatch(payload);
         return { data: data as T, status: 201, statusText: 'Created' };
       }
       if (path === '/pharmacy/sales' || path === '/pharmacy/dispense') {
         const data = await supabaseService.processPharmacySale(payload);
         return { data: data as T, status: 201, statusText: 'Created' };
       }
+      if (path.startsWith('/pharmacy/sales/') && path.endsWith('/return')) {
+        const saleId = path.split('/')[3];
+        const data = await supabaseService.returnPharmacySale(saleId, payload?.reason || '');
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
 
       // Lab
+      if (path === '/lab/tests') {
+        const data = await supabaseService.createLabTest(payload);
+        return { data: data as T, status: 201, statusText: 'Created' };
+      }
       if (path === '/lab/orders' || path === '/lab-orders') {
         const data = await supabaseService.createWalkInLabOrder(payload);
         return { data: data as T, status: 201, statusText: 'Created' };
+      }
+      if (path.startsWith('/lab/orders/') && path.endsWith('/verify')) {
+        const orderId = path.split('/')[3];
+        const data = await supabaseService.verifyLabOrder(orderId, payload?.verifiedBy || 'Lab Technologist');
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/lab/orders/') && path.endsWith('/unlock')) {
+        const orderId = path.split('/')[3];
+        const data = await supabaseService.unlockLabOrderForCorrection(
+          orderId,
+          payload?.reason || '',
+          payload?.actorName || 'Lab Technologist'
+        );
+        return { data: data as T, status: 200, statusText: 'OK' };
       }
       if (path.includes('/results')) {
         const orderId = path.split('/')[3];
@@ -470,7 +519,24 @@ class SupabaseApiAdapter {
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 
+      // Pharmacy
+      if (path.startsWith('/pharmacy/medicines/')) {
+        const id = path.split('/')[3];
+        const data = await supabaseService.updateMedicine(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+
       // Lab
+      if (path.startsWith('/lab/tests/')) {
+        const id = path.split('/')[3];
+        const data = await supabaseService.updateLabTest(id, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
+      if (path.startsWith('/lab/orders/') && path.endsWith('/sample')) {
+        const orderId = path.split('/')[3];
+        const data = await supabaseService.updateLabOrderSample(orderId, payload);
+        return { data: data as T, status: 200, statusText: 'OK' };
+      }
       if (path.startsWith('/lab/orders/') && path.includes('/items/')) {
         const parts = path.split('/');
         const orderId = parts[3];

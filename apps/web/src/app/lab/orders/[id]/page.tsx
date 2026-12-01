@@ -1,15 +1,24 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { useLabOrder, updateLabOrderItem, updateLabOrderStatus, billLabOrder } from '@/lib/hooks/useLab';
+import {
+  useLabOrder,
+  updateLabOrderItem,
+  updateLabOrderSample,
+  verifyLabOrder,
+  unlockLabOrder,
+  billLabOrder,
+} from '@/lib/hooks/useLab';
+import { getStoredUser } from '@/lib/auth';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Alert } from '@/components/ui/Alert';
 import { Badge, StatusBadge } from '@/components/ui/Badge';
+import { Modal } from '@/components/ui/Modal';
 import { CardSkeleton } from '@/components/ui/Skeleton';
 import { formatMoney, formatDateTime } from '@/lib/utils';
 import {
@@ -22,10 +31,13 @@ import {
   TrendingUp,
   TrendingDown,
   Minus,
+  ShieldCheck,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 
 const FLAG_OPTIONS = [
-  { value: '', label: 'Normal' },
+  { value: '', label: 'Auto / Normal' },
   { value: 'NORMAL', label: 'Normal' },
   { value: 'LOW', label: 'Low ↓' },
   { value: 'HIGH', label: 'High ↑' },
@@ -39,10 +51,23 @@ function FlagIcon({ flag }: { flag?: string }) {
   return <Minus className="w-3.5 h-3.5 text-green-600" />;
 }
 
+function suggestFlagFromRange(value: string, normalRange?: string): string {
+  const num = parseFloat(String(value).replace(/,/g, '').trim());
+  if (Number.isNaN(num) || !normalRange) return '';
+  const match = String(normalRange).replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)\s*[-–to]+\s*(-?\d+(?:\.\d+)?)/i);
+  if (!match) return '';
+  const min = parseFloat(match[1]);
+  const max = parseFloat(match[2]);
+  if (Number.isNaN(min) || Number.isNaN(max)) return '';
+  if (num < min) return 'LOW';
+  if (num > max) return 'HIGH';
+  return 'NORMAL';
+}
+
 export default function LabOrderDetailPage() {
   const params = useParams();
-  const router = useRouter();
   const orderId = params.id as string;
+  const currentUser = getStoredUser();
 
   const { order, isLoading, mutate } = useLabOrder(orderId);
 
@@ -50,6 +75,17 @@ export default function LabOrderDetailPage() {
   const [billingMode, setBillingMode] = useState<'DIRECT' | 'ACCOUNT'>('DIRECT');
   const [isSavingItem, setIsSavingItem] = useState<string | null>(null);
   const [isBilling, setIsBilling] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isSavingSample, setIsSavingSample] = useState(false);
+  const [sampleStatusOverride, setSampleStatusOverride] = useState<string>('');
+  const [specimenTypeOverride, setSpecimenTypeOverride] = useState<string>('');
+  const [rejectionReason, setRejectionReason] = useState<string>('');
+
+  // Correction Unlock Modal
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [isUnlocking, setIsUnlocking] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -75,17 +111,69 @@ export default function LabOrderDetailPage() {
       setSuccess('Result saved successfully.');
       await mutate();
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to save result.');
+      setError(err.response?.data?.message || err.message || 'Failed to save result.');
     } finally {
       setIsSavingItem(null);
     }
   };
 
-  const handleBill = async () => {
-    if (order?.billing) {
-      setError('This order has already been billed.');
+  const handleSaveSampleStatus = async () => {
+    setIsSavingSample(true);
+    setError(null);
+    try {
+      await updateLabOrderSample(orderId, {
+        sampleStatus: sampleStatusOverride || order.sampleStatus || 'COLLECTED',
+        specimenType: specimenTypeOverride || order.specimenType || 'Blood / Serum',
+        rejectionReason: rejectionReason || undefined,
+      });
+      setSuccess('Sample tracking updated.');
+      await mutate();
+    } catch (err: any) {
+      setError(err.response?.data?.message || err.message || 'Failed to update sample status.');
+    } finally {
+      setIsSavingSample(false);
+    }
+  };
+
+  const handleVerifyOrder = async () => {
+    const allHaveResults = (order?.items || []).every((i: any) => Boolean(i.result || i.resultValue));
+    if (!allHaveResults) {
+      setError('Please enter and save results for all ordered tests before verifying.');
       return;
     }
+    setIsVerifying(true);
+    setError(null);
+    try {
+      const verifier = currentUser?.fullName || currentUser?.username || 'Lab Technologist';
+      await verifyLabOrder(orderId, verifier);
+      setSuccess(`Order verified and locked by ${verifier}.`);
+      await mutate();
+    } catch (err: any) {
+      setError(err.response?.data?.message || err.message || 'Verification failed.');
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const handleUnlockCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsUnlocking(true);
+    setError(null);
+    try {
+      const actor = currentUser?.fullName || currentUser?.username || 'Lab Technologist';
+      await unlockLabOrder(orderId, correctionReason, actor);
+      setSuccess('Order unlocked for controlled correction. Audit log recorded.');
+      setUnlockModalOpen(false);
+      setCorrectionReason('');
+      await mutate();
+    } catch (err: any) {
+      setError(err.response?.data?.message || err.message || 'Unlock failed.');
+    } finally {
+      setIsUnlocking(false);
+    }
+  };
+
+  const handleBill = async () => {
     if (order?.status !== 'COMPLETED') {
       setError('Enter all results and complete the order before billing.');
       return;
@@ -96,12 +184,12 @@ export default function LabOrderDetailPage() {
       await billLabOrder(orderId, billingMode);
       setSuccess(
         billingMode === 'DIRECT'
-          ? 'Lab bill processed as direct payment. Receipt generated.'
+          ? 'Lab bill processed as direct payment.'
           : 'Lab charges added to patient account.'
       );
       await mutate();
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Billing failed.');
+      setError(err.response?.data?.message || err.message || 'Billing failed.');
     } finally {
       setIsBilling(false);
     }
@@ -111,10 +199,9 @@ export default function LabOrderDetailPage() {
   if (!order) return <div className="p-8 text-center text-gray-500">Order not found.</div>;
 
   const patient = order.patient;
-  const totalFee = order.items?.reduce(
-    (sum: number, item: any) => sum + parseFloat(item.labTest?.price || 0),
-    0
-  ) || 0;
+  const isVerified = Boolean(order.isVerified);
+  const totalFee =
+    order.items?.reduce((sum: number, item: any) => sum + parseFloat(item.labTest?.price || 0), 0) || 0;
 
   return (
     <div className="space-y-6">
@@ -129,11 +216,18 @@ export default function LabOrderDetailPage() {
           </Link>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-xl font-bold text-gray-900 tracking-tight">Lab Order Detail</h2>
+              <h2 className="text-xl font-bold text-gray-900 tracking-tight">
+                Lab Order {order.orderNumber || orderId.slice(-8)}
+              </h2>
               <span className="font-mono text-xs font-bold bg-teal-100 text-teal-800 px-2 py-0.5 rounded border border-teal-200">
                 {patient?.mrNumber}
               </span>
               <StatusBadge status={order.status} />
+              {isVerified && (
+                <Badge variant="paid">
+                  <ShieldCheck className="w-3 h-3 mr-1 inline" /> Verified & Locked
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-gray-500 mt-0.5">
               {patient?.fullName} • {order.items?.length || 0} test(s) • Ordered {formatDateTime(order.createdAt)}
@@ -141,23 +235,49 @@ export default function LabOrderDetailPage() {
           </div>
         </div>
 
-        <div className="flex gap-2">
-          {order.status === 'COMPLETED' && (
-            <Link href={`/lab/orders/${orderId}/report`}>
-              <Button variant="outline" size="sm" leftIcon={<Printer className="w-4 h-4" />}>
-                Print A4 Report
-              </Button>
-            </Link>
+        <div className="flex flex-wrap gap-2">
+          {!isVerified ? (
+            <Button
+              variant="primary"
+              size="sm"
+              isLoading={isVerifying}
+              leftIcon={<ShieldCheck className="w-4 h-4" />}
+              onClick={handleVerifyOrder}
+            >
+              Verify & Complete Order
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<Unlock className="w-4 h-4" />}
+              onClick={() => setUnlockModalOpen(true)}
+            >
+              Unlock for Correction
+            </Button>
           )}
+          <Link href={`/lab/orders/${orderId}/report`}>
+            <Button variant="outline" size="sm" leftIcon={<Printer className="w-4 h-4" />}>
+              Print A4 Report
+            </Button>
+          </Link>
         </div>
       </div>
 
-      {error && (
-        <Alert type="error" message={error} dismissible onDismiss={() => setError(null)} />
+      {isVerified && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between text-xs text-emerald-900">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-700" />
+            <span>
+              <strong>Verified Report:</strong> Verified by <strong>{order.verifiedBy}</strong> on{' '}
+              {order.verifiedAt ? formatDateTime(order.verifiedAt) : 'N/A'}. Editing is locked to preserve integrity.
+            </span>
+          </div>
+        </div>
       )}
-      {success && (
-        <Alert type="success" message={success} dismissible onDismiss={() => setSuccess(null)} />
-      )}
+
+      {error && <Alert type="error" message={error} dismissible onDismiss={() => setError(null)} />}
+      {success && <Alert type="success" message={success} dismissible onDismiss={() => setSuccess(null)} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Result Entry Panel */}
@@ -168,7 +288,9 @@ export default function LabOrderDetailPage() {
                 <FlaskConical className="w-4 h-4 text-teal-700" />
                 <div>
                   <CardTitle>Diagnostic Test Results</CardTitle>
-                  <CardDescription>Enter quantitative results and flag abnormal values</CardDescription>
+                  <CardDescription>
+                    Numeric values are auto-flagged against reference ranges; edit anytime before verification
+                  </CardDescription>
                 </div>
               </div>
             </CardHeader>
@@ -176,21 +298,14 @@ export default function LabOrderDetailPage() {
               {order.items?.map((item: any) => {
                 const form = getItemForm(item.id, item);
                 return (
-                  <div
-                    key={item.id}
-                    className="p-4 rounded-xl border border-gray-200 bg-gray-50/50 space-y-3"
-                  >
+                  <div key={item.id} className="p-4 rounded-xl border border-gray-200 bg-gray-50/50 space-y-3">
                     <div className="flex items-start justify-between">
                       <div>
                         <div className="font-semibold text-gray-900 text-sm">{item.labTest?.name}</div>
                         <div className="text-xs text-gray-500 mt-0.5">
-                          {item.labTest?.code && (
-                            <span className="font-mono bg-gray-100 px-1.5 py-0.5 rounded mr-2">
-                              {item.labTest.code}
-                            </span>
-                          )}
                           Normal Range: {item.labTest?.normalRange || 'N/A'}
-                          {item.labTest?.unit && ` (${item.labTest.unit})`}
+                          {item.labTest?.unit && ` (${item.labTest.unit})`} • Specimen:{' '}
+                          {item.labTest?.specimenType || order.specimenType || 'Blood'}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -205,19 +320,27 @@ export default function LabOrderDetailPage() {
                       <div className="sm:col-span-2">
                         <Input
                           label="Result Value"
-                          placeholder="e.g. 7,800 /uL  or  14.2 g/dL"
+                          disabled={isVerified}
+                          placeholder="e.g. 7800 or 14.2"
                           value={form.result}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const autoFlag = suggestFlagFromRange(val, item.labTest?.normalRange);
                             setItemResults((prev) => ({
                               ...prev,
-                              [item.id]: { ...form, result: e.target.value },
-                            }))
-                          }
+                              [item.id]: {
+                                ...form,
+                                result: val,
+                                resultFlag: autoFlag || form.resultFlag,
+                              },
+                            }));
+                          }}
                         />
                       </div>
                       <div>
                         <Select
                           label="Flag"
+                          disabled={isVerified}
                           value={form.resultFlag}
                           onChange={(e) =>
                             setItemResults((prev) => ({
@@ -237,10 +360,11 @@ export default function LabOrderDetailPage() {
 
                     <div>
                       <label className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">
-                        Notes / Interpretation
+                        Technologist Notes / Interpretation
                       </label>
                       <textarea
                         rows={2}
+                        disabled={isVerified}
                         value={form.notes}
                         onChange={(e) =>
                           setItemResults((prev) => ({
@@ -249,13 +373,14 @@ export default function LabOrderDetailPage() {
                           }))
                         }
                         placeholder="Clinical interpretation or additional observations..."
-                        className="w-full rounded-lg border border-gray-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-teal-700 focus:border-teal-700"
+                        className="w-full rounded-lg border border-gray-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-teal-700 disabled:bg-gray-100"
                       />
                     </div>
 
                     <div className="flex justify-end">
                       <Button
                         size="sm"
+                        disabled={isVerified}
                         variant={item.result ? 'outline' : 'primary'}
                         isLoading={isSavingItem === item.id}
                         leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
@@ -271,8 +396,47 @@ export default function LabOrderDetailPage() {
           </Card>
         </div>
 
-        {/* Billing Sidebar */}
+        {/* Right Sidebar: Sample, Patient & Billing */}
         <div className="space-y-4">
+          {/* Sample Management */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Sample Management</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              <Select
+                label="Sample Status"
+                value={sampleStatusOverride || order.sampleStatus || 'PENDING_COLLECTION'}
+                onChange={(e) => setSampleStatusOverride(e.target.value)}
+              >
+                <option value="PENDING_COLLECTION">Pending Collection</option>
+                <option value="COLLECTED">Collected</option>
+                <option value="RECEIVED">Received in Lab</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="RECOLLECTION_REQUIRED">Recollection Required</option>
+              </Select>
+              <Input
+                label="Specimen Type"
+                value={specimenTypeOverride || order.specimenType || 'Blood / Serum'}
+                onChange={(e) => setSpecimenTypeOverride(e.target.value)}
+              />
+              {(sampleStatusOverride || order.sampleStatus) === 'REJECTED' && (
+                <Input
+                  label="Rejection Reason"
+                  value={rejectionReason || order.rejectionReason || ''}
+                  onChange={(e) => setRejectionReason(e.target.value)}
+                  placeholder="e.g. Hemolyzed specimen"
+                />
+              )}
+              {order.sampleCollectedAt && (
+                <div className="text-[11px] text-gray-500">Collected: {formatDateTime(order.sampleCollectedAt)}</div>
+              )}
+              <Button size="sm" variant="outline" className="w-full" isLoading={isSavingSample} onClick={handleSaveSampleStatus}>
+                Update Sample Tracking
+              </Button>
+            </CardContent>
+          </Card>
+
           {/* Patient Info */}
           <Card>
             <CardHeader>
@@ -291,25 +455,22 @@ export default function LabOrderDetailPage() {
                 <span className="text-gray-500">Phone</span>
                 <span className="text-gray-700">{patient?.phone}</span>
               </div>
-              {order.visit && (
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Visit Ref</span>
-                  <span className="text-gray-700 font-mono text-[11px]">{order.visit?.id?.slice(-8)}</span>
-                </div>
-              )}
+              <div className="flex justify-between">
+                <span className="text-gray-500">Referring Doctor</span>
+                <span className="text-gray-700">{order.doctor?.fullName || 'Walk-in / Self'}</span>
+              </div>
             </CardContent>
           </Card>
 
-          {/* Bill / Payment */}
-          <Card className={order.billing ? 'border-emerald-200' : 'border-teal-200'}>
-            <CardHeader className={order.billing ? 'bg-emerald-50/50' : 'bg-teal-50/50'}>
+          {/* Lab Billing */}
+          <Card className="border-teal-200">
+            <CardHeader className="bg-teal-50/50">
               <div className="flex items-center gap-2">
                 <DollarSign className="w-4 h-4 text-teal-700" />
                 <CardTitle className="text-sm">Lab Billing</CardTitle>
               </div>
             </CardHeader>
             <CardContent className="space-y-4 pt-4">
-              {/* Total */}
               <div className="bg-gray-50 rounded-xl p-3 space-y-1.5 text-xs">
                 {order.items?.map((item: any) => (
                   <div key={item.id} className="flex justify-between text-gray-700">
@@ -323,51 +484,55 @@ export default function LabOrderDetailPage() {
                 </div>
               </div>
 
-              {order.billing ? (
-                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-900">
-                  <div className="font-bold mb-1">✓ Billing Complete</div>
-                  <div>
-                    Mode:{' '}
-                    <span className="font-semibold">
-                      {order.billing.billingMode === 'DIRECT' ? 'Direct Payment' : 'Patient Account'}
-                    </span>
-                  </div>
-                  <div>Amount: <span className="font-mono font-bold">{formatMoney(order.billing.amount)}</span></div>
-                </div>
-              ) : (
-                <>
-                  <Select
-                    label="Billing Mode"
-                    value={billingMode}
-                    onChange={(e) => setBillingMode(e.target.value as 'DIRECT' | 'ACCOUNT')}
-                  >
-                    <option value="DIRECT">Direct Cash Payment (POS)</option>
-                    <option value="ACCOUNT">Charge to Patient Account</option>
-                  </Select>
+              <Select
+                label="Billing Mode"
+                value={billingMode}
+                onChange={(e) => setBillingMode(e.target.value as 'DIRECT' | 'ACCOUNT')}
+              >
+                <option value="DIRECT">Direct Cash Payment (POS)</option>
+                <option value="ACCOUNT">Charge to Patient Account</option>
+              </Select>
 
-                  {billingMode === 'ACCOUNT' && !patient?.id && (
-                    <Alert
-                      type="error"
-                      message="Patient account billing requires a patient-linked order. Walk-in orders can only use direct billing."
-                    />
-                  )}
-
-                  <Button
-                    variant="primary"
-                    className="w-full"
-                    isLoading={isBilling}
-                    disabled={order.status !== 'COMPLETED'}
-                    leftIcon={<DollarSign className="w-4 h-4" />}
-                    onClick={handleBill}
-                  >
-                    {order.status === 'COMPLETED' ? 'Process Lab Bill' : 'Complete All Results First'}
-                  </Button>
-                </>
-              )}
+              <Button
+                variant="primary"
+                className="w-full"
+                isLoading={isBilling}
+                disabled={order.status !== 'COMPLETED'}
+                leftIcon={<DollarSign className="w-4 h-4" />}
+                onClick={handleBill}
+              >
+                {order.status === 'COMPLETED' ? 'Process Lab Bill' : 'Complete All Results First'}
+              </Button>
             </CardContent>
           </Card>
         </div>
       </div>
+
+      {/* UNLOCK FOR CORRECTION MODAL */}
+      <Modal
+        isOpen={unlockModalOpen}
+        onClose={() => setUnlockModalOpen(false)}
+        title="Unlock Verified Results for Correction"
+        description="Controlled correction workflow: reason is permanently recorded in system audit logs"
+      >
+        <form onSubmit={handleUnlockCorrection} className="space-y-4">
+          <Input
+            label="Correction Reason"
+            required
+            placeholder="e.g. Repeat assay confirmed updated hemoglobin value"
+            value={correctionReason}
+            onChange={(e) => setCorrectionReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setUnlockModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" isLoading={isUnlocking}>
+              Unlock Report
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
