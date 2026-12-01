@@ -278,7 +278,16 @@ class SupabaseApiAdapter {
         return { data: { success: true } as T, status: 200, statusText: 'OK' };
       }
       if (path === '/auth/change-password') {
-        const data = await supabaseService.changePassword(payload.userId, payload.newPassword);
+        let userId = payload?.userId;
+        if (!userId) {
+          const cookieUser = Cookies.get('hms_user');
+          if (cookieUser) {
+            try {
+              userId = JSON.parse(cookieUser)?.id;
+            } catch {}
+          }
+        }
+        const data = await supabaseService.changePassword(userId, payload.newPassword, payload.currentPassword);
         return { data: data as T, status: 200, statusText: 'OK' };
       }
 

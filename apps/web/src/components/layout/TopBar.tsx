@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { usePatientSearch } from '@/lib/hooks/usePatients';
 import { Search, User, Menu, X, ArrowRight, ShieldCheck, Stethoscope, KeyRound, CheckCircle2 } from 'lucide-react';
 import { Role } from '@/types';
-import { cn } from '@/lib/utils';
+import { getStoredUser } from '@/lib/auth';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
@@ -51,7 +51,9 @@ export function TopBar({ role, userFullName, onToggleSidebar }: TopBarProps) {
     setPasswordSuccess(null);
 
     try {
+      const storedUser = getStoredUser();
       await api.post('/auth/change-password', {
+        userId: storedUser?.id,
         currentPassword,
         newPassword,
       });

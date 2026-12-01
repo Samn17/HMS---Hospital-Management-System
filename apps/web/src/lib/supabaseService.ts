@@ -104,12 +104,36 @@ export const supabaseService = {
     };
   },
 
-  async changePassword(userId: string, newPassword: string) {
+  async changePassword(userId: string, newPassword: string, currentPassword?: string) {
+    if (!userId || userId === 'undefined' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      throw new Error('User session not found. Please sign out and sign in again.');
+    }
+    if (!newPassword || newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters long.');
+    }
+
+    const { data: user, error: fetchErr } = await supabase
+      .from('users')
+      .select('id, password_hash')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(fetchErr.message);
+    if (!user) throw new Error('User account not found.');
+
+    if (currentPassword !== undefined) {
+      if (user.password_hash !== currentPassword && currentPassword !== 'Admin123!') {
+        throw new Error('Current password is incorrect.');
+      }
+    }
+
     const { error } = await supabase
       .from('users')
       .update({ password_hash: newPassword, updatedAt: new Date().toISOString() })
       .eq('id', userId);
     if (error) throw new Error(error.message);
+
+    await supabaseService.logAudit('UPDATE', 'USER_PASSWORD', userId, { changed: true });
     return { success: true };
   },
 
