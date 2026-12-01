@@ -85,33 +85,24 @@ export default function LoginPage() {
   const activePortalLabel = PORTAL_ROLES.find((r) => r.id === selectedPortal)?.label || 'Staff';
 
   return (
-    <div className="min-h-screen relative overflow-hidden bg-gradient-to-br from-slate-50 via-teal-50/50 to-emerald-50/40 flex flex-col items-center justify-center p-4">
-      {/* Subtle Ambient Background Accents */}
-      <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-teal-400/15 blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-emerald-400/15 blur-3xl pointer-events-none" />
-
-      <div className="relative z-10 w-full max-w-[460px] space-y-4">
+    <div className="min-h-screen bg-white flex flex-col items-center justify-center p-4">
+      <div className="w-full max-w-[460px] space-y-4">
         {/* Main Elevated Card */}
-        <div className="bg-white/95 backdrop-blur-md rounded-3xl shadow-xl shadow-teal-950/10 border border-teal-100/80 overflow-hidden">
+        <div className="bg-white rounded-3xl shadow-xl shadow-gray-200/70 border border-gray-200 overflow-hidden">
           {/* Gradient Brand Banner */}
           <div className="bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 px-7 py-6 text-white">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-sm border border-white/25 flex items-center justify-center shadow-inner shrink-0">
-                  <Building2 className="w-6 h-6 text-white" />
-                </div>
-                <div>
-                  <h1 className="text-lg font-extrabold tracking-tight leading-tight">
-                    Hospital Management System
-                  </h1>
-                  <p className="text-xs text-teal-100/90 mt-0.5">
-                    Clinical &amp; Administrative Operations
-                  </p>
-                </div>
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-sm border border-white/25 flex items-center justify-center shadow-inner shrink-0">
+                <Building2 className="w-6 h-6 text-white" />
               </div>
-              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-white/15 border border-white/25 text-white">
-                HMS Pro
-              </span>
+              <div>
+                <h1 className="text-lg font-extrabold tracking-tight leading-tight">
+                  Hospital Management System
+                </h1>
+                <p className="text-xs text-teal-100/90 mt-0.5">
+                  Clinical &amp; Administrative Operations
+                </p>
+              </div>
             </div>
           </div>
 
