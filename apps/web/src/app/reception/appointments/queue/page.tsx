@@ -223,7 +223,7 @@ export default function ReceptionQueuePage() {
             title="No Appointments in Queue"
             description="There are currently no matching appointments found for the selected filter."
             actionLabel="Issue New Daily Token"
-            onAction={() => (window.location.href = '/reception/appointments')}
+            onAction={() => (window.location.href = `${process.env.NEXT_PUBLIC_BASE_PATH || ''}/reception/appointments`)}
           />
         )}
       </Card>

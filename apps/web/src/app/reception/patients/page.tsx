@@ -134,7 +134,7 @@ export default function PatientsSearchPage() {
                 : 'Enter a patient MR number, national identity (CNIC), or phone number above to pull up records.'
             }
             actionLabel="Register New Patient"
-            onAction={() => (window.location.href = '/reception/patients/new')}
+            onAction={() => (window.location.href = `${process.env.NEXT_PUBLIC_BASE_PATH || ''}/reception/patients/new`)}
           />
         )}
       </Card>
