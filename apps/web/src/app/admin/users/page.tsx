@@ -187,10 +187,25 @@ export default function UsersManagementPage() {
                   </TableCell>
                   <TableCell align="right">
                     <div className="flex items-center justify-end gap-2">
-                      <Button size="sm" variant="outline" leftIcon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => openEditModal(u)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 hover:text-teal-800"
+                        leftIcon={<Edit2 className="w-3.5 h-3.5" />}
+                        onClick={() => openEditModal(u)}
+                      >
                         Edit
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => handleToggleStatus(u)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className={
+                          u.isActive
+                            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800'
+                        }
+                        onClick={() => handleToggleStatus(u)}
+                      >
                         {u.isActive ? 'Deactivate' : 'Activate'}
                       </Button>
                     </div>

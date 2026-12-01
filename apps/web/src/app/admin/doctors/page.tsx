@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState } from 'react';
-import Link from 'next/link';
 import { useDoctors, createDoctor, updateDoctor } from '@/lib/hooks/useDoctors';
 import { Doctor } from '@/types';
 import { Card, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
@@ -15,7 +14,7 @@ import { Alert } from '@/components/ui/Alert';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { formatMoney } from '@/lib/utils';
-import { Stethoscope, Edit2, Calendar, CheckCircle2, AlertTriangle, Users } from 'lucide-react';
+import { Stethoscope, Edit2, Calendar, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 export default function DoctorsManagementPage() {
   const { doctors, isLoading, mutate } = useDoctors(true);
@@ -140,15 +139,10 @@ export default function DoctorsManagementPage() {
         <div>
           <h2 className="text-xl font-bold text-gray-900 tracking-tight">Doctors & Consultation Fees</h2>
           <p className="text-xs text-gray-500 mt-1">
-            Automatically synced with Staff & Users (DOCTOR role). Configure specialties, consultation tariffs, and duty schedules.
+            Configure physician roster, clinical specialties, consultation tariffs, and duty schedules.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link href="/admin/users">
-            <Button variant="outline" size="sm" leftIcon={<Users className="w-4 h-4" />}>
-              Add Doctor in Staff & Users
-            </Button>
-          </Link>
           {doctors.some((d: any) => d.userId) && (
             <Button
               variant="primary"
@@ -262,12 +256,22 @@ export default function DoctorsManagementPage() {
                       <Button
                         size="sm"
                         variant="outline"
+                        className="border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 hover:text-teal-800 whitespace-nowrap"
                         leftIcon={<Edit2 className="w-3.5 h-3.5" />}
                         onClick={() => openEditModal(doc)}
                       >
                         Edit / Tariff
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleToggleActive(doc)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className={
+                          doc.isActive
+                            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800'
+                        }
+                        onClick={() => handleToggleActive(doc)}
+                      >
                         {doc.isActive ? 'Deactivate' : 'Activate'}
                       </Button>
                     </div>
