@@ -78,9 +78,9 @@ Hospitals operate across multiple departments that often suffer from data silos:
 | **Clinical Visits** | `apps/api/src/visits`<br>`apps/web/src/app/doctor/appointments/[id]` | Vitals recording (BP, Pulse, Temp, Resp, SpO2), clinical notes, prescriptions, lab referrals. |
 | **Admissions & Beds** | `apps/api/src/admissions`<br>`apps/web/src/app/reception/admissions` | Ward beds, live stay duration, room rent calculations, bed transfers, cleaning status, discharge. |
 | **Billing & Accounts** | `apps/api/src/billing`<br>`apps/web/src/app/reception/billing` | Unified patient accounts, automatic charge posting, partial/full settlements, discount authorization, thermal receipts. |
-| **Laboratory** | `apps/api/src/lab`<br>`apps/web/src/app/lab` | Diagnostic test catalog, order workflow, specimen collection, result entry, printable lab sheets. |
-| **Pharmacy** | `apps/api/src/pharmacy`<br>`apps/web/src/app/pharmacy` | Stock inventory, batch tracking with expiry dates, stock receipts, dispensary point-of-sale checkout. |
-| **Admin & Reports** | `apps/api/src/users`, `reports`, `audit`, `settings`<br>`apps/web/src/app/admin` | Staff account provisioning, role toggles, ward/room/bed management (`/admin/wards`, `/admin/rooms`, `/admin/beds`), audit logs, daily cashier revenue collection reports. |
+| **Laboratory** | `apps/api/src/lab`<br>`apps/web/src/app/lab` | Diagnostic test catalog CRUD, sample tracking, order queue & priority filters, auto-flagged result entry, verification lock & controlled correction, A4 reports, and abnormal/history reports. |
+| **Pharmacy** | `apps/api/src/pharmacy`<br>`apps/web/src/app/pharmacy` | Medicine catalog CRUD, true FEFO non-expired batch deduction, doctor prescription dispensing (with duplicate guard), POS with discounts & receipts, damaged/stock adjustments, returns, and sales reports. |
+| **Admin & Reports** | `apps/api/src/users`, `reports`, `audit`, `settings`<br>`apps/web/src/app/admin` | Staff account provisioning (auto-synced with `DOCTOR` profiles), doctor tariff management, ward/room/bed management (`/admin/wards`, `/admin/rooms`, `/admin/beds`), audit logs, and daily cashier collection reports. |
 
 ---
 
@@ -370,8 +370,8 @@ The seeded database includes pre-configured staff accounts across all roles:
 | **Laboratory** | `lab_tech` | `Staff@HMS#2024` | `Admin123!` | Muhammad Usman (Senior Lab Tech) |
 | **Pharmacy** | `pharmacist` | `Staff@HMS#2024` | `Admin123!` | Sana Rauf (Chief Pharmacist) |
 
-> [!TIP]
-> The login screen at `http://localhost:3000/login` features one-click demo role selector buttons to quickly log in as any role during testing.
+> [!NOTE]
+> Staff sign in at `/login` with their assigned username and password. Quick test-login buttons have been removed for production security.
 
 ---
 

@@ -27,7 +27,6 @@ export default function LoginPage() {
   const {
     register,
     handleSubmit,
-    setValue,
     formState: { errors },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
@@ -60,11 +59,6 @@ export default function LoginPage() {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleQuickFill = (roleUsername: string) => {
-    setValue('username', roleUsername);
-    setValue('password', 'Admin123!');
   };
 
   return (
@@ -140,50 +134,6 @@ export default function LoginPage() {
               </Button>
             </div>
           </form>
-
-          {/* Quick Login Presets for Easy Evaluation */}
-          <div className="pt-4 border-t border-gray-100">
-            <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-2 text-center">
-              Quick Role Test Logins
-            </p>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => handleQuickFill('admin')}
-                className="px-2 py-1.5 text-[11px] font-medium bg-gray-50 hover:bg-teal-50 hover:text-teal-800 text-gray-700 rounded-lg border border-gray-200 transition-colors"
-              >
-                Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('reception')}
-                className="px-2 py-1.5 text-[11px] font-medium bg-gray-50 hover:bg-teal-50 hover:text-teal-800 text-gray-700 rounded-lg border border-gray-200 transition-colors"
-              >
-                Reception
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('doctor')}
-                className="px-2 py-1.5 text-[11px] font-medium bg-gray-50 hover:bg-teal-50 hover:text-teal-800 text-gray-700 rounded-lg border border-gray-200 transition-colors"
-              >
-                Doctor
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('lab')}
-                className="px-2 py-1.5 text-[11px] font-medium bg-gray-50 hover:bg-teal-50 hover:text-teal-800 text-gray-700 rounded-lg border border-gray-200 transition-colors"
-              >
-                Lab
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('pharmacy')}
-                className="px-2 py-1.5 text-[11px] font-medium bg-gray-50 hover:bg-teal-50 hover:text-teal-800 text-gray-700 rounded-lg border border-gray-200 transition-colors col-span-2"
-              >
-                Pharmacy
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* Security badge footer */}

@@ -99,13 +99,15 @@ The Administrator role provides top-level governance, financial oversight, user 
    - **Room Management (`/admin/rooms`)**: Create, edit, filter by ward, activate/deactivate, and safely delete rooms (blocked if dependent beds exist).
    - **Bed Management (`/admin/beds`)**: Create, edit, assign bed numbers, configure daily bed rent (`PKR`), filter by ward/room/occupancy status (`AVAILABLE`, `OCCUPIED`, `CLEANING`), and protect occupied beds from deletion.
 3. **Staff & User Management (`/admin/users`)**:
-   - Create new staff accounts with assigned roles (`ADMIN`, `RECEPTION`, `DOCTOR`, `LAB`, `PHARMACY`).
-   - Instant activation/deactivation toggle to revoke access without deleting historic records.
-   - Password reset functionality.
-3. **Doctors & Fee Schedule (`/admin/doctors`)**:
-   - Maintain the hospital's clinical roster.
-   - Set and update each physician's specialty, phone, email, active consulting days, and OPD consultation fee.
-   - Automatically drives fee calculations during front-desk appointment booking.
+   - Create and edit staff accounts with assigned roles (`ADMIN`, `RECEPTION`, `DOCTOR`, `LAB`, `PHARMACY`).
+   - Assigning the `DOCTOR` role automatically creates and links a single corresponding doctor profile (`userId`) in **Doctors & Consultation Fees**.
+   - Instant activation/deactivation toggle synchronized across both Staff & Users and Doctors & Consultation Fees.
+   - Logged-in staff can also update their own password via the TopBar **Change Security Password** modal (verifies current password).
+4. **Doctors & Fee Schedule (`/admin/doctors`)**:
+   - Automatically displays all users with the `DOCTOR` role (single source of truth linked by `userId`).
+   - Shows **Account Status** (`Active`/`Inactive`) and **Profile Status** (`Complete` or `Profile Incomplete`).
+   - Use **Complete Doctor Profile** or **Edit / Tariff** to set specialty, OPD consultation fee, phone, and available days.
+   - Deactivating a doctor immediately excludes them from new appointment bookings without affecting historical records.
 4. **Audit Trail Viewer (`/admin/audit`)**:
    - Inspects the immutable audit log table (`audit_logs`).
    - Displays timestamp, actor username, action type (`LOGIN`, `CREATE`, `UPDATE`, `DELETE`), target entity (`USER`, `PATIENT`, `ADMISSION`, `BILLING`), and client IP address.
@@ -232,26 +234,22 @@ The Laboratory portal manages diagnostic pathology orders, test catalogs, qualit
 ```
 
 #### Key Capabilities & Features:
-1. **Orders Queue & Management (`/lab`)**:
-   - Real-time queue of diagnostic orders requested by physicians or walk-ins.
-   - Filter by status: `PENDING`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`.
-   - Order priority indicator and billing mode badge (`DIRECT` or `ACCOUNT`).
-2. **Test Catalog Directory**:
-   - View all available laboratory tests with internal code, category (Hematology, Biochemistry, Radiology, etc.), price, reference ranges, and units.
-3. **Parameter Result Entry & Analysis (`/lab/orders/[id]`)**:
-   - Enter observed result values for each requested parameter.
-   - Automatic reference range comparison.
-   - Clinical Alert Flags:
-     - 🟢 **NORMAL**: Within reference range.
-     - 🟡 **LOW / HIGH**: Mildly outside standard range.
-     - 🔴 **CRITICAL**: Severely abnormal parameter requiring immediate physician notification.
-   - Clinical technologist interpretation notes.
-4. **Document / Scan Attachments**:
-   - Attach external ultrasound images, ECG tracings, or X-Ray scans to the lab order record.
-5. **Official A4 Diagnostic Report (`/lab/orders/[id]/report`)**:
-   - Clean, professional pathology report layout formatted for A4 printing.
-   - Shows patient details, referring doctor, test date, and tabular results with parameter, observed value, unit, reference range, and flag.
-   - Pathologist verification and signature block.
+1. **Lab Dashboard, Orders Queue & Sample Tracking (`/lab`)**:
+   - Live KPIs: Today's Orders, Pending, In-Progress, Completed, and Abnormal Results.
+   - Real-time queue of doctor-requested and walk-in lab orders with search and filters by status (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`) and priority (`ROUTINE`, `URGENT`, `STAT`).
+   - **Sample Management**: Track specimen type, sample status (`PENDING_COLLECTION`, `COLLECTED`, `RECEIVED`, `REJECTED`, `RECOLLECTION_REQUIRED`), collection/received timestamps, and rejection reasons.
+   - **New Lab Order**: Create direct walk-in lab orders for registered patients.
+2. **Test Catalog Management (`lab_tests`)**:
+   - Add and edit laboratory tests with code, category, specimen type, unit, reference range, price, and active/inactive status.
+3. **Parameter Result Entry, Auto-Flagging & Verification (`/lab/orders/[id]`)**:
+   - Enter numeric or text result values for each ordered test with technologist notes.
+   - Automatic reference range comparison suggests `NORMAL`, `LOW`, or `HIGH` flags, plus manual `CRITICAL` flagging.
+   - **Verification & Controlled Correction**: **Verify & Complete Order** locks results with verifier name and timestamp; **Unlock for Correction** requires a mandatory reason logged to `audit_logs`.
+   - Integrated Lab Billing (`DIRECT` cash POS or `ACCOUNT` patient ledger).
+4. **Official A4 Diagnostic Report (`/lab/orders/[id]/report`)**:
+   - Pulls live hospital profile (`system_settings.hospital_profile`), patient name/MR#/age/gender, referring physician, specimen type, results table, flags, and technologist verification status.
+5. **Lab Reports Tab (`/lab`)**:
+   - Abnormal & Critical Results Register and searchable Patient Test History with direct A4 print links.
 
 ---
 
@@ -265,28 +263,23 @@ The Pharmacy portal handles medication dispensary, point-of-sale retail, inpatie
 ```
 
 #### Key Capabilities & Features:
-1. **Point of Sale (POS) Dispensary**:
-   - Fast, barcode-ready or search-driven drug lookup.
-   - Real-time stock display showing total available units across all non-expired batches.
-   - Live cart with quantity, unit price, and subtotal calculation.
-2. **Dual Billing Modes**:
-   - **Direct Walk-In Cash Sale**: Generates an immediate retail POS dispensary invoice.
-   - **Charge to Patient Account**: Enter Patient MR number to automatically bill the prescription to the patient's consolidated hospital ledger.
-3. **Doctor Prescription Loader**:
-   - Dedicated "Load Pending Prescriptions" selector.
-   - Select any active prescription written by a physician to automatically populate the pharmacy cart with the prescribed medications and dosages.
-4. **FEFO (First-Expiry-First-Out) Stock Deduction**:
-   - When medicines are dispensed, the system automatically checks batch expiry dates and deducts inventory from the earliest-expiring batch first.
-   - Prevents expired stock from remaining in hospital inventory.
-5. **Batch Intake & Goods Received Note (GRN)**:
-   - "Receive Stock Batch" modal to intake new drug shipments.
-   - Captures Batch Number, Manufacturer Expiry Date, Quantity Received, Cost Price, and Retail Selling Price.
-   - Automatically increases total medicine stock and logs an `IN` record in `stock_movements`.
-6. **Stock Movements & Audit Ledger**:
-   - Immutable inventory movement ledger tracking every transaction:
-     - `IN`: New batch received.
-     - `OUT`: Dispensed via POS or patient account.
-     - `ADJUSTMENT`: Inventory reconciliation or damaged stock write-off.
+1. **Pharmacy Dashboard & Alerts (`/pharmacy`)**:
+   - Live KPIs: Today's Sales (`PKR` & count), Total Medicines, Available Stock Units, Low/Out-of-Stock count, Near-Expiry (90d) & Expired batches, and Pending Prescriptions.
+2. **Point of Sale (POS) Dispensary & Receipt Printing**:
+   - Search medicines by name, generic name, brand, or barcode; filter by category.
+   - Cart with quantity controls, authorized discount (`PKR`), and printable sale receipt modal.
+   - **Dual Billing Modes**: Direct Walk-In Cash POS or Charge to Patient Hospital Account (`patient_accounts` + `account_items`).
+3. **Doctor Prescription Dispensing**:
+   - Dedicated **Prescriptions** tab loading `prescriptions` + `prescription_items` with dosage, frequency, and duration.
+   - One-click **Load into POS** populates the cart and prevents duplicate dispensing once fulfilled.
+4. **Medicine Catalog (`medicines`)**:
+   - Add and edit medicines with name, generic name, brand, category, strength, dosage form, unit, barcode, retail price, minimum stock alert threshold, manufacturer, and active/inactive status.
+5. **FEFO Stock Deduction, Batch Intake & Adjustments (`stock_batches`, `stock_movements`)**:
+   - **True FEFO**: Automatically deducts from the earliest non-expired batch first, spans multiple batches when needed, blocks expired batches from POS, and prevents negative stock.
+   - **Receive Stock Batch**: Records supplier, batch number, manufacturing/expiry dates, quantity, purchase price, and sale price.
+   - **Stock Adjustment / Damaged Write-off**: Deducts damaged or reconciled units with mandatory reason and logs to `stock_movements`.
+6. **Sales History, Returns & Reports**:
+   - View sales history, print receipts, process returns (restores stock + `stock_movements` + account credit), and view Medicine-Wise Sales Summary.
 
 ---
 
